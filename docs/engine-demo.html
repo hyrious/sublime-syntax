@@ -1,0 +1,1866 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>sublime-syntax Engine 原理可视化演示 — Scope / 高亮 / Symbol 索引</title>
+  <style>
+    :root {
+      --bg: #0d1017;
+      --surface: #141923;
+      --surface-2: #1b2230;
+      --surface-3: #222b3c;
+      --border: #283246;
+      --border-hi: #3b4b68;
+      --text: #e2e8f0;
+      --muted: #8492a6;
+      --dim: #556275;
+
+      --accent: #38bdf8;
+      --accent-soft: rgba(56, 189, 248, 0.14);
+      --green: #34d399;
+      --green-soft: rgba(52, 211, 153, 0.14);
+      --amber: #fbbf24;
+      --amber-soft: rgba(251, 191, 36, 0.15);
+      --purple: #c084fc;
+      --purple-soft: rgba(192, 132, 252, 0.15);
+      --rose: #fb7185;
+      --rose-soft: rgba(251, 113, 133, 0.14);
+      --orange: #fb923c;
+
+      /* Syntax theme colors */
+      --syn-comment: #6b7b8f;
+      --syn-keyword: #c792ea;
+      --syn-class: #ffcb6b;
+      --syn-func: #82aaff;
+      --syn-param: #f78c6c;
+      --syn-type: #4fd6be;
+      --syn-string: #c3e88d;
+      --syn-escape: #89ddff;
+      --syn-number: #f78c6c;
+      --syn-punct: #89ddff;
+      --syn-plain: #d6deeb;
+
+      --mono: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Monaco, Consolas, monospace;
+      --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", sans-serif;
+    }
+
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      height: 100%;
+      background: var(--bg);
+      color: var(--text);
+      font-family: var(--sans);
+      font-size: 13px;
+      line-height: 1.5;
+      overflow: hidden;
+    }
+
+    .app {
+      display: grid;
+      grid-template-rows: 54px 44px 1fr;
+      height: 100vh;
+    }
+
+    /* ── Top Header & Controls ── */
+    header {
+      display: flex;
+      align-items: center;
+      gap: 14px;
+      padding: 0 16px;
+      background: var(--surface);
+      border-bottom: 1px solid var(--border);
+      z-index: 10;
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      flex-shrink: 0;
+    }
+    .brand-dot {
+      width: 10px;
+      height: 10px;
+      border-radius: 3px;
+      background: var(--accent);
+      box-shadow: 0 0 10px rgba(56, 189, 248, 0.55);
+    }
+    .brand h1 {
+      margin: 0;
+      font-size: 13.5px;
+      font-weight: 600;
+      font-family: var(--mono);
+      letter-spacing: -0.01em;
+    }
+    .brand span {
+      font-size: 11px;
+      color: var(--muted);
+      font-family: var(--sans);
+      font-weight: 400;
+    }
+
+    .controls {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      margin-left: 8px;
+    }
+
+    button {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 5px;
+      height: 30px;
+      padding: 0 10px;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      background: var(--surface-2);
+      color: var(--text);
+      font-family: var(--sans);
+      font-size: 12px;
+      cursor: pointer;
+      transition: background 0.15s, border-color 0.15s, transform 0.1s;
+    }
+    button:hover:not(:disabled) {
+      background: var(--surface-3);
+      border-color: var(--border-hi);
+    }
+    button:active:not(:disabled) {
+      transform: translateY(1px);
+    }
+    button:disabled {
+      opacity: 0.4;
+      cursor: not-allowed;
+    }
+    button.primary {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: #08121e;
+      font-weight: 600;
+      min-width: 78px;
+    }
+    button.primary:hover:not(:disabled) {
+      background: #67d0fc;
+      border-color: #67d0fc;
+    }
+    button.active-tab {
+      background: var(--accent-soft);
+      border-color: var(--accent);
+      color: var(--accent);
+    }
+
+    .scrubber-wrap {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex: 1;
+      max-width: 340px;
+      margin: 0 6px;
+    }
+    input[type="range"] {
+      flex: 1;
+      accent-color: var(--accent);
+      cursor: pointer;
+      height: 4px;
+    }
+    .step-badge {
+      font-family: var(--mono);
+      font-size: 11.5px;
+      color: var(--muted);
+      min-width: 72px;
+      text-align: right;
+    }
+
+    select {
+      height: 30px;
+      padding: 0 8px;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      background: var(--surface-2);
+      color: var(--text);
+      font-size: 12px;
+      font-family: var(--mono);
+      outline: none;
+    }
+
+    .focus-group {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      margin-left: auto;
+    }
+
+    /* ── Narration Bar ── */
+    .narration-bar {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      padding: 0 16px;
+      background: #101520;
+      border-bottom: 1px solid var(--border);
+      font-size: 12.5px;
+      overflow: hidden;
+    }
+    .stage-pill {
+      flex-shrink: 0;
+      font-family: var(--mono);
+      font-size: 11px;
+      font-weight: 600;
+      padding: 2px 8px;
+      border-radius: 4px;
+      border: 1px solid var(--border);
+      background: var(--surface-2);
+      color: var(--accent);
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+    }
+    .stage-pill.push { color: var(--green); border-color: rgba(52, 211, 153, 0.4); background: var(--green-soft); }
+    .stage-pill.pop { color: var(--rose); border-color: rgba(251, 113, 133, 0.4); background: var(--rose-soft); }
+    .stage-pill.symbol { color: var(--amber); border-color: rgba(251, 191, 36, 0.4); background: var(--amber-soft); }
+
+    .narration-text {
+      flex: 1;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      color: var(--text);
+    }
+    .narration-text code {
+      font-family: var(--mono);
+      font-size: 11.5px;
+      padding: 1px 5px;
+      border-radius: 3px;
+      background: var(--surface-2);
+      color: var(--accent);
+    }
+    .kbd-hint {
+      flex-shrink: 0;
+      font-family: var(--mono);
+      font-size: 11px;
+      color: var(--dim);
+    }
+
+    /* ── Main 3-Column Workspace ── */
+    main {
+      display: grid;
+      grid-template-columns: 310px 1fr 350px;
+      min-height: 0;
+      overflow: hidden;
+    }
+
+    .col {
+      display: flex;
+      flex-direction: column;
+      min-height: 0;
+      border-right: 1px solid var(--border);
+      overflow: hidden;
+    }
+    .col:last-child { border-right: none; }
+
+    .panel {
+      display: flex;
+      flex-direction: column;
+      min-height: 0;
+      border-bottom: 1px solid var(--border);
+    }
+    .panel:last-child { border-bottom: none; }
+
+    .panel-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 7px 12px;
+      background: var(--surface);
+      border-bottom: 1px solid var(--border);
+      font-size: 11px;
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--muted);
+      flex-shrink: 0;
+    }
+    .panel-header .tag {
+      font-family: var(--mono);
+      font-size: 10.5px;
+      text-transform: none;
+      letter-spacing: 0;
+      color: var(--dim);
+      font-weight: 500;
+    }
+
+    .panel-body {
+      flex: 1;
+      overflow: auto;
+      padding: 10px 12px;
+    }
+
+    /* ── Left: Syntax YAML Rules ── */
+    .yaml-ctx {
+      margin-bottom: 10px;
+      border: 1px solid var(--border);
+      border-radius: 7px;
+      background: var(--surface);
+      overflow: hidden;
+      transition: border-color 0.25s, box-shadow 0.25s;
+    }
+    .yaml-ctx.ctx-active {
+      border-color: var(--accent);
+      box-shadow: 0 0 0 1px rgba(56, 189, 248, 0.25);
+    }
+    .yaml-ctx-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 5px 9px;
+      background: var(--surface-2);
+      font-family: var(--mono);
+      font-size: 11.5px;
+      font-weight: 600;
+      color: var(--text);
+    }
+    .yaml-ctx-head .ctx-status {
+      font-size: 10px;
+      padding: 1px 6px;
+      border-radius: 99px;
+      background: transparent;
+      color: var(--dim);
+    }
+    .yaml-ctx.ctx-active .ctx-status {
+      background: var(--accent-soft);
+      color: var(--accent);
+    }
+    .yaml-meta {
+      padding: 4px 9px;
+      font-family: var(--mono);
+      font-size: 10.5px;
+      color: var(--purple);
+      background: rgba(192, 132, 252, 0.06);
+      border-bottom: 1px solid rgba(255,255,255,0.04);
+    }
+    .yaml-rule {
+      padding: 6px 9px;
+      border-bottom: 1px solid rgba(255, 255, 255, 0.04);
+      font-family: var(--mono);
+      font-size: 11px;
+      line-height: 1.45;
+      transition: background 0.2s, border-left-color 0.2s;
+      border-left: 3px solid transparent;
+    }
+    .yaml-rule:last-child { border-bottom: none; }
+    .yaml-rule.rule-hit {
+      background: rgba(56, 189, 248, 0.14);
+      border-left-color: var(--accent);
+      animation: rulePulse 0.55s ease;
+    }
+    .yaml-k { color: var(--muted); }
+    .yaml-re { color: var(--syn-string); }
+    .yaml-sc { color: var(--syn-class); }
+    .yaml-act { color: var(--green); font-weight: 600; }
+    .yaml-act.pop { color: var(--rose); }
+
+    @keyframes rulePulse {
+      0% { background: rgba(56, 189, 248, 0.36); }
+      100% { background: rgba(56, 189, 248, 0.14); }
+    }
+
+    /* ── Center Top: Source Code + Animated Cursor + Token Marks ── */
+    .code-panel {
+      flex: 1.15;
+    }
+    .code-view {
+      font-family: var(--mono);
+      font-size: 14px;
+      line-height: 2.15;
+      padding: 12px 0;
+    }
+    .code-line {
+      position: relative;
+      display: flex;
+      align-items: center;
+      padding: 0 14px 0 0;
+      min-height: 30px;
+      transition: background 0.2s;
+    }
+    .code-line.line-active {
+      background: rgba(56, 189, 248, 0.08);
+    }
+    .code-line.line-done .line-no {
+      color: var(--green);
+    }
+    .line-no {
+      width: 44px;
+      flex-shrink: 0;
+      text-align: right;
+      padding-right: 14px;
+      color: var(--dim);
+      font-size: 12px;
+      user-select: none;
+    }
+    .line-content {
+      position: relative;
+      white-space: pre;
+      flex: 1;
+    }
+
+    .tok {
+      position: relative;
+      display: inline;
+      border-radius: 3px;
+      padding: 2px 0;
+      cursor: pointer;
+      transition: background 0.15s, color 0.25s;
+    }
+    .tok.unscanned {
+      color: #546074;
+    }
+    .tok.tok-fresh {
+      animation: tokGlow 0.65s ease;
+    }
+    .tok.tok-match-active {
+      background: rgba(56, 189, 248, 0.22);
+      outline: 1px solid rgba(56, 189, 248, 0.65);
+    }
+    .tok.tok-symbol-hit {
+      border-bottom: 2px solid var(--amber);
+      background: rgba(251, 191, 36, 0.14);
+    }
+    .tok:hover {
+      outline: 1px solid rgba(255, 255, 255, 0.35);
+    }
+
+    @keyframes tokGlow {
+      0% { background: rgba(56, 189, 248, 0.45); }
+      100% { background: transparent; }
+    }
+
+    .cursor-caret {
+      display: inline-block;
+      width: 2px;
+      height: 1.25em;
+      background: var(--accent);
+      vertical-align: text-bottom;
+      margin: 0 -1px;
+      box-shadow: 0 0 8px var(--accent), 0 0 14px var(--accent);
+      animation: caretBlink 0.9s steps(2) infinite;
+    }
+    @keyframes caretBlink {
+      0%, 100% { opacity: 1; }
+      50% { opacity: 0.35; }
+    }
+
+    /* Active Line Token Breakdown Ribbon */
+    .token-ribbon {
+      padding: 8px 12px;
+      background: #101520;
+      border-top: 1px solid var(--border);
+      min-height: 76px;
+      flex-shrink: 0;
+    }
+    .ribbon-title {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 11px;
+      color: var(--muted);
+      margin-bottom: 6px;
+    }
+    .token-chips {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+    .token-chip {
+      display: inline-flex;
+      flex-direction: column;
+      padding: 3px 7px;
+      border-radius: 5px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      font-family: var(--mono);
+      font-size: 11px;
+      cursor: pointer;
+      transition: transform 0.15s, border-color 0.15s;
+      animation: chipIn 0.25s ease;
+    }
+    .token-chip:hover {
+      border-color: var(--accent);
+      transform: translateY(-1px);
+    }
+    .token-chip.is-sym {
+      border-color: rgba(251, 191, 36, 0.55);
+      background: rgba(251, 191, 36, 0.08);
+    }
+    .token-chip .tc-text { font-weight: 600; }
+    .token-chip .tc-scope { font-size: 9.5px; color: var(--muted); }
+
+    @keyframes chipIn {
+      from { opacity: 0; transform: translateY(4px) scale(0.96); }
+      to { opacity: 1; transform: translateY(0) scale(1); }
+    }
+
+    /* ── Center Bottom: Runtime Engine Internals ── */
+    .engine-panel {
+      flex: 1;
+    }
+    .engine-grid {
+      display: grid;
+      grid-template-columns: 1fr 1.25fr 1.25fr;
+      gap: 10px;
+      height: 100%;
+    }
+    .subbox {
+      display: flex;
+      flex-direction: column;
+      min-height: 0;
+      border: 1px solid var(--border);
+      border-radius: 7px;
+      background: var(--surface);
+      overflow: hidden;
+    }
+    .subbox-head {
+      padding: 5px 9px;
+      background: var(--surface-2);
+      border-bottom: 1px solid var(--border);
+      font-family: var(--mono);
+      font-size: 10.5px;
+      color: var(--muted);
+      display: flex;
+      justify-content: space-between;
+    }
+    .subbox-body {
+      flex: 1;
+      overflow: auto;
+      padding: 8px;
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+    }
+
+    .stack-list {
+      display: flex;
+      flex-direction: column-reverse;
+      gap: 5px;
+    }
+    .stack-item {
+      padding: 5px 8px;
+      border-radius: 5px;
+      border: 1px solid var(--border);
+      background: var(--surface-2);
+      font-family: var(--mono);
+      font-size: 11px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      animation: stackPush 0.28s cubic-bezier(0.2, 0.8, 0.2, 1);
+    }
+    .stack-item.top {
+      border-color: var(--accent);
+      background: var(--accent-soft);
+    }
+    .stack-item.scope-meta {
+      border-left: 3px solid var(--purple);
+    }
+    .stack-item.scope-leaf {
+      border-left: 3px solid var(--amber);
+    }
+    .stack-item.scope-root {
+      border-left: 3px solid var(--dim);
+    }
+    .stack-badge {
+      font-size: 9.5px;
+      padding: 1px 5px;
+      border-radius: 3px;
+      background: rgba(255,255,255,0.07);
+      color: var(--muted);
+      flex-shrink: 0;
+    }
+
+    @keyframes stackPush {
+      from { opacity: 0; transform: translateY(-8px) scale(0.97); }
+      to { opacity: 1; transform: translateY(0) scale(1); }
+    }
+
+    .ev-item {
+      font-family: var(--mono);
+      font-size: 10.5px;
+      padding: 4px 7px;
+      border-radius: 4px;
+      background: var(--surface-2);
+      border-left: 2px solid var(--dim);
+      animation: chipIn 0.22s ease;
+    }
+    .ev-item.ev-push { border-left-color: var(--green); }
+    .ev-item.ev-pop { border-left-color: var(--rose); }
+    .ev-off { color: var(--muted); margin-right: 4px; }
+    .ev-op-push { color: var(--green); font-weight: 600; }
+    .ev-op-pop { color: var(--rose); font-weight: 600; }
+
+    /* ── Right Column: Highlighting & Symbol Indexing Consumers ── */
+    .consumer-panel {
+      transition: opacity 0.25s, filter 0.25s;
+    }
+    .consumer-panel.dimmed {
+      opacity: 0.28;
+      filter: grayscale(0.5);
+    }
+
+    .theme-rule {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 5px 8px;
+      margin-bottom: 4px;
+      border-radius: 5px;
+      border: 1px solid transparent;
+      background: var(--surface);
+      font-family: var(--mono);
+      font-size: 11px;
+      transition: background 0.2s, border-color 0.2s;
+    }
+    .theme-rule.winner {
+      background: rgba(56, 189, 248, 0.14);
+      border-color: var(--accent);
+      animation: rulePulse 0.5s ease;
+    }
+    .swatch {
+      width: 11px;
+      height: 11px;
+      border-radius: 3px;
+      flex-shrink: 0;
+    }
+    .rule-score {
+      margin-left: auto;
+      font-size: 10px;
+      padding: 1px 5px;
+      border-radius: 3px;
+      background: var(--surface-2);
+      color: var(--muted);
+    }
+    .theme-rule.winner .rule-score {
+      background: var(--accent);
+      color: #08121e;
+      font-weight: 700;
+    }
+
+    .pipeline-note {
+      font-size: 11.5px;
+      color: var(--muted);
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 7px 9px;
+      margin-bottom: 8px;
+      line-height: 1.45;
+    }
+    .pipeline-note code {
+      font-family: var(--mono);
+      font-size: 10.5px;
+      color: var(--accent);
+    }
+
+    .sym-rule-box {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      margin-bottom: 8px;
+    }
+    .sym-rule-item {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 4px 8px;
+      border-radius: 5px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      font-family: var(--mono);
+      font-size: 10.5px;
+      transition: border-color 0.2s, background 0.2s;
+    }
+    .sym-rule-item.sym-rule-hit {
+      border-color: var(--amber);
+      background: var(--amber-soft);
+    }
+
+    .sym-search {
+      width: 100%;
+      height: 28px;
+      padding: 0 9px;
+      margin-bottom: 8px;
+      border-radius: 5px;
+      border: 1px solid var(--border);
+      background: var(--bg);
+      color: var(--text);
+      font-family: var(--mono);
+      font-size: 11.5px;
+      outline: none;
+    }
+    .sym-search:focus { border-color: var(--amber); }
+
+    .sym-list {
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+    }
+    .sym-entry {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 6px 8px;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      font-family: var(--mono);
+      font-size: 11.5px;
+      cursor: pointer;
+      transition: border-color 0.15s, background 0.15s;
+      animation: symInsert 0.45s cubic-bezier(0.2, 0.9, 0.25, 1);
+    }
+    .sym-entry:hover {
+      border-color: var(--amber);
+      background: var(--surface-2);
+    }
+    .sym-entry.sym-new {
+      border-color: var(--amber);
+      background: var(--amber-soft);
+    }
+    .sym-kind {
+      font-size: 10px;
+      padding: 1px 5px;
+      border-radius: 3px;
+      font-weight: 600;
+      text-transform: uppercase;
+    }
+    .sym-kind.class { background: rgba(255, 203, 107, 0.18); color: var(--syn-class); }
+    .sym-kind.method { background: rgba(130, 170, 255, 0.18); color: var(--syn-func); }
+    .sym-kind.function { background: rgba(79, 214, 190, 0.18); color: var(--syn-type); }
+    .sym-loc {
+      margin-left: auto;
+      font-size: 10.5px;
+      color: var(--muted);
+    }
+
+    @keyframes symInsert {
+      0% { opacity: 0; transform: translateX(-16px) scale(0.95); }
+      100% { opacity: 1; transform: translateX(0) scale(1); }
+    }
+
+    /* Hover Tooltip for Token Inspection */
+    .inspector-bar {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 5px 12px;
+      background: var(--surface-2);
+      border-top: 1px solid var(--border);
+      font-family: var(--mono);
+      font-size: 11px;
+      color: var(--muted);
+      min-height: 28px;
+      flex-shrink: 0;
+      overflow: hidden;
+      white-space: nowrap;
+      text-overflow: ellipsis;
+    }
+    .inspector-bar strong { color: var(--accent); font-weight: 600; }
+
+    .empty-hint {
+      font-size: 11.5px;
+      color: var(--dim);
+      text-align: center;
+      padding: 14px 6px;
+      font-style: italic;
+    }
+  </style>
+</head>
+<body>
+  <div class="app">
+    <!-- Top Control Bar -->
+    <header>
+      <div class="brand">
+        <div class="brand-dot"></div>
+        <h1>engine.ts <span>原理可视化</span></h1>
+      </div>
+
+      <div class="controls">
+        <button id="btn-reset" title="重置 (R)">↺</button>
+        <button id="btn-prev" title="上一步 (←)">◀</button>
+        <button id="btn-play" class="primary" title="播放/暂停 (Space)">▶ 播放</button>
+        <button id="btn-next" title="下一步 (→)">▶</button>
+        <button id="btn-end" title="跳到结尾">⏭</button>
+        <select id="speed-select" title="播放速度">
+          <option value="2200">0.5x</option>
+          <option value="1250" selected>1.0x</option>
+          <option value="650">2.0x</option>
+        </select>
+      </div>
+
+      <div class="scrubber-wrap">
+        <input id="scrubber" type="range" min="0" max="1" value="0" />
+        <span class="step-badge" id="step-badge">0 / 0</span>
+      </div>
+
+      <div class="focus-group">
+        <button class="active-tab" data-focus="all">全部视图</button>
+        <button data-focus="highlight">高亮原理</button>
+        <button data-focus="index">Symbol 索引</button>
+      </div>
+    </header>
+
+    <!-- Live Step Narration -->
+    <div class="narration-bar">
+      <span class="stage-pill" id="stage-pill">READY</span>
+      <div class="narration-text" id="narration-text">点击「播放」或按空格键，逐步演示 <code>RuntimeHighlighter</code> 如何匹配规则、维护 Scope 栈并同时驱动高亮与 Symbol 索引。</div>
+      <span class="kbd-hint">Space 播放 · ←/→ 单步 · R 重置</span>
+    </div>
+
+    <!-- Main 3-Column Layout -->
+    <main>
+      <!-- Column 1: .sublime-syntax YAML Rules -->
+      <section class="col">
+        <div class="panel" style="flex: 1;">
+          <div class="panel-header">
+            <span>1. Syntax 规则 (.sublime-syntax)</span>
+            <span class="tag">scope: source.ts</span>
+          </div>
+          <div class="panel-body" id="yaml-panel"></div>
+        </div>
+      </section>
+
+      <!-- Column 2: Code Scanner + Engine Stacks & Events -->
+      <section class="col">
+        <div class="panel code-panel">
+          <div class="panel-header">
+            <span>2. 代码行扫描 &amp; Token 标记 (runLineInPlace)</span>
+            <span class="tag" id="cursor-info">Line 1 · cursor: 0</span>
+          </div>
+          <div class="panel-body" style="padding: 0;">
+            <div class="code-view" id="code-view"></div>
+          </div>
+          <div class="token-ribbon">
+            <div class="ribbon-title">
+              <span>当前行切分出的 Tokens (<code>applyScopeEvents</code>)</span>
+              <span id="ribbon-line-label" style="font-family: var(--mono); color: var(--accent);">Line 1</span>
+            </div>
+            <div class="token-chips" id="token-chips"></div>
+          </div>
+          <div class="inspector-bar" id="inspector-bar">
+            悬停代码中的任意已扫描 Token，可查看其完整 Scope 栈。
+          </div>
+        </div>
+
+        <div class="panel engine-panel">
+          <div class="panel-header">
+            <span>3. 引擎内部状态 (ParserState &amp; ScopeEvent Stream)</span>
+            <span class="tag">src/runtime/engine.ts</span>
+          </div>
+          <div class="panel-body">
+            <div class="engine-grid">
+              <div class="subbox">
+                <div class="subbox-head">
+                  <span>contextStack</span>
+                  <span id="ctx-depth">depth: 1</span>
+                </div>
+                <div class="subbox-body">
+                  <div class="stack-list" id="context-stack"></div>
+                </div>
+              </div>
+
+              <div class="subbox">
+                <div class="subbox-head">
+                  <span>scopeStack</span>
+                  <span id="scope-depth">depth: 1</span>
+                </div>
+                <div class="subbox-body">
+                  <div class="stack-list" id="scope-stack"></div>
+                </div>
+              </div>
+
+              <div class="subbox">
+                <div class="subbox-head">
+                  <span>ScopeEvent[] (当前行)</span>
+                  <span id="ev-count">0 events</span>
+                </div>
+                <div class="subbox-body" id="event-stream"></div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Column 3: Highlighting Consumer & Symbol Indexer Consumer -->
+      <section class="col">
+        <!-- Pipeline A: Highlighting -->
+        <div class="panel consumer-panel" id="panel-highlight" style="flex: 1.05;">
+          <div class="panel-header">
+            <span>4A. 高亮原理 (Theme Selector)</span>
+            <span class="tag">selector.score(scopes)</span>
+          </div>
+          <div class="panel-body">
+            <div class="pipeline-note">
+              每个 Token 携带 <code>ScopeId[]</code> 栈；主题按 <code>ScopeSelector</code> 匹配度打分，得分最高者决定颜色。
+            </div>
+            <div id="theme-rules"></div>
+          </div>
+        </div>
+
+        <!-- Pipeline B: Symbol Indexing -->
+        <div class="panel consumer-panel" id="panel-index" style="flex: 1;">
+          <div class="panel-header">
+            <span>4B. Symbol 索引原理 (extractSymbols)</span>
+            <span class="tag" id="sym-stats">0 symbols</span>
+          </div>
+          <div class="panel-body">
+            <div class="pipeline-note">
+              复用同一份 <code>ScopeEvent</code> 流：当栈顶命中 <code>.tmPreferences</code> 规则时记录起止列，闭合时 <code>flush()</code> 写入索引。
+            </div>
+            <div class="sym-rule-box" id="sym-rules"></div>
+            <input class="sym-search" id="sym-search" type="search" placeholder="Goto Symbol 模糊搜索 (如 eng / tok / idx)..." />
+            <div class="sym-list" id="sym-list"></div>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <script>
+    // =========================================================================
+    // 1. Sample Source Code & Mini .sublime-syntax Definition
+    // =========================================================================
+    const CODE_LINES = [
+      "// Demo: scope & symbol",
+      "class Engine {",
+      "  tokenize(line: string) {",
+      '    return "ok\\n";',
+      "  }",
+      "}",
+      "function indexFile(n: number) { return 42; }",
+    ];
+
+    const SYNTAX = {
+      rootScope: "source.ts",
+      rootContext: "main",
+      contexts: {
+        main: {
+          metaScope: [],
+          metaContentScope: [],
+          rules: [
+            {
+              id: "main-comment",
+              match: /\/\/.*$/,
+              displayRegex: "\\/\\/.*$",
+              scope: ["comment.line.ts"],
+            },
+            {
+              id: "main-class",
+              match: /\b(class)\s+([A-Z]\w*)/,
+              displayRegex: "\\b(class)\\s+([A-Z]\\w*)",
+              captures: {
+                1: ["keyword.declaration.class.ts"],
+                2: ["entity.name.class.ts"],
+              },
+              action: { kind: "push", target: "class-body" },
+            },
+            {
+              id: "main-func",
+              match: /\b(function)\s+([a-z_]\w*)/,
+              displayRegex: "\\b(function)\\s+([a-z_]\\w*)",
+              captures: {
+                1: ["keyword.declaration.function.ts"],
+                2: ["entity.name.function.ts"],
+              },
+            },
+            {
+              id: "main-lparen",
+              match: /\(/,
+              displayRegex: "\\(",
+              scope: ["punctuation.section.parens.begin.ts"],
+              action: { kind: "push", target: "fn-params" },
+            },
+            {
+              id: "main-keyword",
+              match: /\b(return)\b/,
+              displayRegex: "\\b(return)\\b",
+              scope: ["keyword.control.flow.ts"],
+            },
+            {
+              id: "main-string",
+              match: /"/,
+              displayRegex: '"',
+              scope: ["punctuation.definition.string.begin.ts"],
+              action: { kind: "push", target: "string" },
+            },
+            {
+              id: "main-number",
+              match: /\b\d+\b/,
+              displayRegex: "\\b\\d+\\b",
+              scope: ["constant.numeric.ts"],
+            },
+            {
+              id: "main-punct",
+              match: /[{}();]/,
+              displayRegex: "[{}();]",
+              scope: ["punctuation.section.ts"],
+            },
+          ],
+        },
+        "class-body": {
+          metaScope: ["meta.class.ts"],
+          metaContentScope: ["meta.class.body.ts"],
+          rules: [
+            {
+              id: "cls-end",
+              match: /\}/,
+              displayRegex: "\\}",
+              scope: ["punctuation.section.block.end.ts"],
+              action: { kind: "pop", count: 1 },
+            },
+            {
+              id: "cls-open",
+              match: /\{/,
+              displayRegex: "\\{",
+              scope: ["punctuation.section.block.begin.ts"],
+            },
+            {
+              id: "cls-method",
+              match: /\b([a-z_]\w*)(?=\s*\()/,
+              displayRegex: "\\b([a-z_]\\w*)(?=\\s*\\()",
+              scope: ["entity.name.function.method.ts"],
+            },
+            {
+              id: "cls-lparen",
+              match: /\(/,
+              displayRegex: "\\(",
+              scope: ["punctuation.section.parens.begin.ts"],
+              action: { kind: "push", target: "fn-params" },
+            },
+            {
+              id: "cls-body-start",
+              match: /(?<=\)\s*)\{/,
+              displayRegex: "(?<=\\)\\s*)\\{",
+              scope: ["punctuation.section.block.begin.ts"],
+              action: { kind: "push", target: "method-body" },
+            },
+          ],
+        },
+        "method-body": {
+          metaScope: ["meta.block.ts"],
+          metaContentScope: [],
+          rules: [
+            {
+              id: "mb-end",
+              match: /\}/,
+              displayRegex: "\\}",
+              scope: ["punctuation.section.block.end.ts"],
+              action: { kind: "pop", count: 1 },
+            },
+            {
+              id: "mb-keyword",
+              match: /\b(return)\b/,
+              displayRegex: "\\b(return)\\b",
+              scope: ["keyword.control.flow.ts"],
+            },
+            {
+              id: "mb-string",
+              match: /"/,
+              displayRegex: '"',
+              scope: ["punctuation.definition.string.begin.ts"],
+              action: { kind: "push", target: "string" },
+            },
+            {
+              id: "mb-semi",
+              match: /;/,
+              displayRegex: ";",
+              scope: ["punctuation.terminator.statement.ts"],
+            },
+          ],
+        },
+        "fn-params": {
+          metaScope: ["meta.function.parameters.ts"],
+          metaContentScope: ["meta.parameters.content.ts"],
+          rules: [
+            {
+              id: "fp-end",
+              match: /\)/,
+              displayRegex: "\\)",
+              scope: ["punctuation.section.parens.end.ts"],
+              action: { kind: "pop", count: 1 },
+            },
+            {
+              id: "fp-param",
+              match: /([a-z_]\w*)(:)\s*([a-z_]\w*)/,
+              displayRegex: "([a-z_]\\w*)(:)\\s*([a-z_]\\w*)",
+              captures: {
+                1: ["variable.parameter.ts"],
+                2: ["punctuation.separator.type.ts"],
+                3: ["support.type.primitive.ts"],
+              },
+            },
+          ],
+        },
+        string: {
+          metaScope: ["string.quoted.double.ts"],
+          metaContentScope: [],
+          rules: [
+            {
+              id: "str-escape",
+              match: /\\./,
+              displayRegex: "\\\\.",
+              scope: ["constant.character.escape.ts"],
+            },
+            {
+              id: "str-end",
+              match: /"/,
+              displayRegex: '"',
+              scope: ["punctuation.definition.string.end.ts"],
+              action: { kind: "pop", count: 1 },
+            },
+          ],
+        },
+      },
+    };
+
+    // Note: in class-body, put cls-body-start before cls-open so `tokenize(...) {` pushes method-body!
+    const cbRules = SYNTAX.contexts["class-body"].rules;
+    const bodyStartRule = cbRules.pop();
+    cbRules.splice(1, 0, bodyStartRule);
+
+    // =========================================================================
+    // 2. Theme Rules & Symbol Indexer Rules (.tmPreferences)
+    // =========================================================================
+    const THEME_RULES = [
+      { id: "t-comment", selector: "comment", color: "var(--syn-comment)", italic: true, label: "comment" },
+      { id: "t-keyword", selector: "keyword", color: "var(--syn-keyword)", label: "keyword" },
+      { id: "t-class", selector: "entity.name.class", color: "var(--syn-class)", bold: true, label: "entity.name.class" },
+      { id: "t-func", selector: "entity.name.function", color: "var(--syn-func)", bold: true, label: "entity.name.function" },
+      { id: "t-param", selector: "variable.parameter", color: "var(--syn-param)", label: "variable.parameter" },
+      { id: "t-type", selector: "support.type", color: "var(--syn-type)", label: "support.type" },
+      { id: "t-escape", selector: "constant.character.escape", color: "var(--syn-escape)", bold: true, label: "constant.character.escape" },
+      { id: "t-string", selector: "string.quoted", color: "var(--syn-string)", label: "string.quoted" },
+      { id: "t-number", selector: "constant.numeric", color: "var(--syn-number)", label: "constant.numeric" },
+      { id: "t-punct", selector: "punctuation", color: "var(--syn-punct)", label: "punctuation" },
+    ];
+
+    const SYMBOL_RULES = [
+      { id: "s-class", selector: "entity.name.class", kind: "class" },
+      { id: "s-method", selector: "entity.name.function.method", kind: "method" },
+      { id: "s-func", selector: "entity.name.function", kind: "function" },
+    ];
+
+    // Simplified prefix-based ScopeSelector scoring (mirrors src/selector/index.ts):
+    // deeper stack position + more dot-separated segments = higher specificity score.
+    function scoreSelector(selector, scopeStack) {
+      let best = 0;
+      const selParts = selector.split(".");
+      for (let i = 0; i < scopeStack.length; i++) {
+        const sc = scopeStack[i];
+        if (sc === selector || sc.startsWith(selector + ".")) {
+          const score = (i + 1) * 100 + selParts.length * 10;
+          if (score > best) best = score;
+        }
+      }
+      return best;
+    }
+
+    function resolveTheme(scopeStack) {
+      let winner = null;
+      let bestScore = 0;
+      const scores = {};
+      for (const rule of THEME_RULES) {
+        const s = scoreSelector(rule.selector, scopeStack);
+        scores[rule.id] = s;
+        if (s > bestScore) {
+          bestScore = s;
+          winner = rule;
+        }
+      }
+      return { winner, bestScore, scores };
+    }
+
+    function resolveSymbolRule(scopeStack) {
+      let winner = null;
+      let bestScore = 0;
+      for (const rule of SYMBOL_RULES) {
+        const s = scoreSelector(rule.selector, scopeStack);
+        if (s > bestScore) {
+          bestScore = s;
+          winner = rule;
+        }
+      }
+      return winner;
+    }
+
+    // =========================================================================
+    // 3. Faithful Mini Engine + Trace Generator (mirrors src/runtime/engine.ts)
+    // =========================================================================
+    function applyScopeEvents(lineLength, initialScopes, events, limitOffset = lineLength) {
+      const stack = initialScopes.slice();
+      const tokens = [];
+      let pos = 0;
+      for (const ev of events) {
+        if (ev.offset > limitOffset) break;
+        if (ev.offset > pos) {
+          tokens.push({ start: pos, end: ev.offset, scopes: stack.slice() });
+          pos = ev.offset;
+        }
+        if (ev.op === "push") {
+          for (const s of ev.scopes) stack.push(s);
+        } else if (ev.op === "pop") {
+          stack.splice(Math.max(0, stack.length - ev.count), ev.count);
+        }
+      }
+      if (pos < limitOffset) {
+        tokens.push({ start: pos, end: limitOffset, scopes: stack.slice() });
+      }
+      return tokens;
+    }
+
+    function searchWithIndices(regex, line, cursor) {
+      const flags = regex.flags.includes("d") ? regex.flags : regex.flags + "dg";
+      const re = new RegExp(regex.source, flags);
+      re.lastIndex = cursor;
+      const m = re.exec(line);
+      if (!m) return null;
+      return {
+        start: m.index,
+        end: m.index + m[0].length,
+        text: m[0],
+        indices: m.indices,
+      };
+    }
+
+    function generateTrace() {
+      const steps = [];
+      const contextStack = [{
+        name: SYNTAX.rootContext,
+        metaScopeCount: 0,
+        metaContentScopeCount: 0,
+      }];
+      const scopeStack = [SYNTAX.rootScope];
+      const completedLines = []; // array of Token[] per finished line
+      const indexedSymbols = [];
+
+      const snapshot = (extra) => ({
+        contextStack: contextStack.map((f) => ({ ...f })),
+        scopeStack: scopeStack.slice(),
+        completedLines: completedLines.map((t) => t.slice()),
+        indexedSymbols: indexedSymbols.slice(),
+        ...extra,
+      });
+
+      // Step 0: Initial state
+      steps.push(snapshot({
+        stage: "INIT",
+        stageKind: "",
+        lineIndex: 0,
+        cursor: 0,
+        activeContext: "main",
+        hitRuleId: null,
+        matchSpan: null,
+        lineEvents: [],
+        lineTokens: [],
+        focusToken: null,
+        newSymbol: null,
+        narration: `初始化 <code>ParserState</code>：压入根上下文 <code>main</code> 与根作用域 <code>source.ts</code>，准备逐行扫描代码。`,
+      }));
+
+      for (let lineIdx = 0; lineIdx < CODE_LINES.length; lineIdx++) {
+        const line = CODE_LINES[lineIdx];
+        const lineStartScopes = scopeStack.slice();
+        const lineEvents = [];
+        let cursor = 0;
+
+        while (cursor <= line.length) {
+          const topFrame = contextStack[contextStack.length - 1];
+          const ctxDef = SYNTAX.contexts[topFrame.name];
+
+          // Find earliest-start match (mirrors runLineInPlace)
+          let winnerRule = null;
+          let winnerMatch = null;
+          for (const rule of ctxDef.rules) {
+            const m = searchWithIndices(rule.match, line, cursor);
+            if (m && (winnerMatch === null || m.start < winnerMatch.start)) {
+              winnerRule = rule;
+              winnerMatch = m;
+              if (m.start === cursor) break;
+            }
+          }
+
+          if (!winnerRule || !winnerMatch) break;
+
+          const start = winnerMatch.start;
+          const end = winnerMatch.end;
+          const action = winnerRule.action || null;
+          const prevEventCount = lineEvents.length;
+
+          const emitCaptures = () => {
+            if (!winnerRule.captures) return;
+            const spans = [];
+            for (const [grpStr, scopes] of Object.entries(winnerRule.captures)) {
+              const g = Number(grpStr);
+              const reg = winnerMatch.indices[g];
+              if (reg && reg[1] > reg[0]) {
+                spans.push({ start: reg[0], end: reg[1], group: g, scopes });
+              }
+            }
+            spans.sort((a, b) => a.start - b.start || b.end - a.end || a.group - b.group);
+            for (const sp of spans) {
+              lineEvents.push({ offset: sp.start, op: "push", scopes: sp.scopes });
+              lineEvents.push({ offset: sp.end, op: "pop", count: sp.scopes.length });
+            }
+          };
+
+          const emitMatchScopes = () => {
+            if (end <= start) return;
+            if (winnerRule.scope && winnerRule.scope.length > 0) {
+              lineEvents.push({ offset: start, op: "push", scopes: winnerRule.scope });
+            }
+            emitCaptures();
+            if (winnerRule.scope && winnerRule.scope.length > 0) {
+              lineEvents.push({ offset: end, op: "pop", count: winnerRule.scope.length });
+            }
+          };
+
+          const pushScopes = (offset, scopes) => {
+            if (!scopes || scopes.length === 0) return;
+            lineEvents.push({ offset, op: "push", scopes });
+            for (const s of scopes) scopeStack.push(s);
+          };
+
+          const popScopes = (offset, count) => {
+            if (count <= 0) return;
+            lineEvents.push({ offset, op: "pop", count });
+            scopeStack.splice(Math.max(0, scopeStack.length - count), count);
+          };
+
+          // Execute action with v2 scope boundary semantics (lines 674-745 of engine.ts)
+          let stage = "MATCH";
+          let stageKind = "";
+          let actionDesc = "";
+
+          if (!action) {
+            emitMatchScopes();
+            actionDesc = `发射局部 Scope 事件`;
+          } else if (action.kind === "push") {
+            stage = "PUSH";
+            stageKind = "push";
+            const targetCtx = SYNTAX.contexts[action.target];
+            // v2 semantics: meta_scope pushes at match.start
+            pushScopes(start, targetCtx.metaScope);
+            contextStack.push({
+              name: action.target,
+              metaScopeCount: targetCtx.metaScope.length,
+              metaContentScopeCount: targetCtx.metaContentScope.length,
+            });
+            emitMatchScopes();
+            // v2 semantics: meta_content_scope pushes at match.end
+            pushScopes(end, targetCtx.metaContentScope);
+            actionDesc = `<code>push</code> 进入 <code>${action.target}</code>` +
+              (targetCtx.metaScope.length ? `（<code>meta_scope</code> 在 start=${start} 生效` : "") +
+              (targetCtx.metaContentScope.length ? `，<code>meta_content_scope</code> 在 end=${end} 生效）` : targetCtx.metaScope.length ? "）" : "");
+          } else if (action.kind === "pop") {
+            stage = "POP";
+            stageKind = "pop";
+            const popped = contextStack[contextStack.length - 1];
+            // v2 semantics: meta_content_scope pops at match.start
+            if (popped.metaContentScopeCount > 0) {
+              popScopes(start, popped.metaContentScopeCount);
+            }
+            emitMatchScopes();
+            contextStack.pop();
+            // v2 semantics: meta_scope pops at match.end
+            if (popped.metaScopeCount > 0) {
+              popScopes(end, popped.metaScopeCount);
+            }
+            actionDesc = `<code>pop</code> 退出 <code>${popped.name}</code>，恢复上层上下文 <code>${contextStack[contextStack.length - 1].name}</code>`;
+          }
+
+          cursor = end;
+
+          // Apply events up to current cursor to produce tokens so far on this line
+          const lineTokens = applyScopeEvents(line.length, lineStartScopes, lineEvents, cursor);
+
+          // Check newly produced tokens inside [start, end) for Symbol Indexing (extractSymbols)
+          let newSymbol = null;
+          let focusToken = lineTokens[lineTokens.length - 1] || null;
+          for (const tok of lineTokens) {
+            if (tok.start >= start && tok.end <= end) {
+              const symRule = resolveSymbolRule(tok.scopes);
+              if (symRule) {
+                const name = line.slice(tok.start, tok.end).trim();
+                if (name) {
+                  newSymbol = {
+                    name,
+                    kind: symRule.kind,
+                    ruleId: symRule.id,
+                    selector: symRule.selector,
+                    line: lineIdx + 1,
+                    column: tok.start,
+                    endColumn: tok.end,
+                    scope: tok.scopes[tok.scopes.length - 1],
+                  };
+                  indexedSymbols.push(newSymbol);
+                  focusToken = tok;
+                }
+              }
+            }
+          }
+
+          if (newSymbol) {
+            stage = "SYMBOL";
+            stageKind = "symbol";
+          }
+
+          const matchedText = line.slice(start, end);
+          const narration =
+            `第 ${lineIdx + 1} 行 [${start}..${end}]：在 <code>${topFrame.name}</code> 中最早命中 <code>${matchedText}</code> → ${actionDesc}` +
+            (newSymbol ? `；🎯 命中 Symbol 规则 <code>${newSymbol.selector}</code>，提取符号 <code>${newSymbol.name}</code>！` : "。");
+
+          steps.push(snapshot({
+            stage,
+            stageKind,
+            lineIndex: lineIdx,
+            cursor,
+            activeContext: topFrame.name,
+            hitRuleId: winnerRule.id,
+            matchSpan: { start, end },
+            lineEvents: lineEvents.slice(),
+            newEventStartIdx: prevEventCount,
+            lineTokens,
+            focusToken,
+            newSymbol,
+            narration,
+          }));
+        }
+
+        // Finish line: emit trailing tokens if any
+        const finalTokens = applyScopeEvents(line.length, lineStartScopes, lineEvents, line.length);
+        completedLines[lineIdx] = finalTokens;
+      }
+
+      // Final Done step
+      steps.push(snapshot({
+        stage: "DONE",
+        stageKind: "push",
+        lineIndex: CODE_LINES.length - 1,
+        cursor: CODE_LINES[CODE_LINES.length - 1].length,
+        activeContext: "main",
+        hitRuleId: null,
+        matchSpan: null,
+        lineEvents: [],
+        lineTokens: completedLines[CODE_LINES.length - 1],
+        focusToken: null,
+        newSymbol: null,
+        narration: `全部 ${CODE_LINES.length} 行扫描完成！共索引 ${indexedSymbols.length} 个 Symbol（Engine, tokenize, indexFile）。可悬停任意 Token 查看 Scope 栈，或在右下角试用模糊搜索。`,
+      }));
+
+      return steps;
+    }
+
+    const STEPS = generateTrace();
+
+    // =========================================================================
+    // 4. UI Rendering & Animation Controller
+    // =========================================================================
+    let currentStep = 0;
+    let isPlaying = false;
+    let timerId = null;
+    let hoveredToken = null;
+    let searchQuery = "";
+    let focusMode = "all";
+
+    const $ = (id) => document.getElementById(id);
+
+    function escapeHtml(s) {
+      return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+    }
+
+    function renderYamlPanel(step) {
+      const container = $("yaml-panel");
+      let html = "";
+      for (const [ctxName, ctx] of Object.entries(SYNTAX.contexts)) {
+        const isActive = step.activeContext === ctxName;
+        html += `<div class="yaml-ctx ${isActive ? "ctx-active" : ""}" id="ctx-card-${ctxName}">`;
+        html += `<div class="yaml-ctx-head"><span>${ctxName}:</span><span class="ctx-status">${isActive ? "● ACTIVE" : ""}</span></div>`;
+        if (ctx.metaScope.length || ctx.metaContentScope.length) {
+          html += `<div class="yaml-meta">`;
+          if (ctx.metaScope.length) html += `<div>meta_scope: ${ctx.metaScope.join(" ")}</div>`;
+          if (ctx.metaContentScope.length) html += `<div>meta_content_scope: ${ctx.metaContentScope.join(" ")}</div>`;
+          html += `</div>`;
+        }
+        for (const r of ctx.rules) {
+          const isHit = step.hitRuleId === r.id;
+          html += `<div class="yaml-rule ${isHit ? "rule-hit" : ""}" id="rule-${r.id}">`;
+          html += `<div><span class="yaml-k">- match:</span> <span class="yaml-re">/${escapeHtml(r.displayRegex)}/</span></div>`;
+          if (r.scope) {
+            html += `<div>&nbsp;&nbsp;<span class="yaml-k">scope:</span> <span class="yaml-sc">${r.scope.join(" ")}</span></div>`;
+          }
+          if (r.captures) {
+            const capStr = Object.entries(r.captures)
+              .map(([g, sc]) => `${g}: ${sc.join(" ")}`)
+              .join(", ");
+            html += `<div>&nbsp;&nbsp;<span class="yaml-k">captures:</span> <span class="yaml-sc">{ ${capStr} }</span></div>`;
+          }
+          if (r.action) {
+            if (r.action.kind === "push") {
+              html += `<div>&nbsp;&nbsp;<span class="yaml-k">push:</span> <span class="yaml-act">${r.action.target}</span></div>`;
+            } else if (r.action.kind === "pop") {
+              html += `<div>&nbsp;&nbsp;<span class="yaml-k">pop:</span> <span class="yaml-act pop">true</span></div>`;
+            }
+          }
+          html += `</div>`;
+        }
+        html += `</div>`;
+      }
+      container.innerHTML = html;
+
+      if (step.hitRuleId) {
+        const el = document.getElementById("rule-" + step.hitRuleId);
+        if (el) el.scrollIntoView({ block: "nearest", behavior: "smooth" });
+      }
+    }
+
+    function renderTokenSpan(text, tok, lineIdx, isFresh, isActiveMatch, isSymHit) {
+      const { winner } = resolveTheme(tok.scopes);
+      const style = winner
+        ? `color:${winner.color};${winner.bold ? "font-weight:600;" : ""}${winner.italic ? "font-style:italic;" : ""}`
+        : `color:var(--syn-plain);`;
+      const cls = [
+        "tok",
+        isFresh ? "tok-fresh" : "",
+        isActiveMatch ? "tok-match-active" : "",
+        isSymHit ? "tok-symbol-hit" : "",
+      ].filter(Boolean).join(" ");
+      const scopesAttr = escapeHtml(tok.scopes.join(" "));
+      return `<span class="${cls}" style="${style}" data-line="${lineIdx}" data-start="${tok.start}" data-end="${tok.end}" data-scopes="${scopesAttr}">${escapeHtml(text)}</span>`;
+    }
+
+    function renderCodeView(step) {
+      const container = $("code-view");
+      let html = "";
+
+      for (let i = 0; i < CODE_LINES.length; i++) {
+        const line = CODE_LINES[i];
+        const isCurrent = i === step.lineIndex && step.stage !== "DONE";
+        const isDone = i < step.lineIndex || step.stage === "DONE";
+        const cls = ["code-line", isCurrent ? "line-active" : "", isDone ? "line-done" : ""].filter(Boolean).join(" ");
+
+        html += `<div class="${cls}" data-line-row="${i}">`;
+        html += `<span class="line-no">${i + 1}</span>`;
+        html += `<span class="line-content">`;
+
+        if (isDone) {
+          const toks = step.completedLines[i] || [];
+          for (const tok of toks) {
+            const symHit = step.indexedSymbols.some((s) => s.line === i + 1 && s.column === tok.start && s.endColumn === tok.end);
+            html += renderTokenSpan(line.slice(tok.start, tok.end), tok, i, false, false, symHit);
+          }
+        } else if (isCurrent) {
+          const toks = step.lineTokens || [];
+          for (const tok of toks) {
+            const inMatch = step.matchSpan && tok.start >= step.matchSpan.start && tok.end <= step.matchSpan.end;
+            const symHit = step.indexedSymbols.some((s) => s.line === i + 1 && s.column === tok.start && s.endColumn === tok.end);
+            html += renderTokenSpan(line.slice(tok.start, tok.end), tok, i, inMatch, inMatch, symHit);
+          }
+          html += `<span class="cursor-caret"></span>`;
+          if (step.cursor < line.length) {
+            html += `<span class="tok unscanned">${escapeHtml(line.slice(step.cursor))}</span>`;
+          }
+        } else {
+          html += `<span class="tok unscanned">${escapeHtml(line)}</span>`;
+        }
+
+        html += `</span></div>`;
+      }
+
+      container.innerHTML = html;
+      $("cursor-info").textContent = step.stage === "DONE"
+        ? `Done · ${CODE_LINES.length} lines`
+        : `Line ${step.lineIndex + 1} · cursor: ${step.cursor}`;
+
+      // Attach hover listeners for token inspection
+      container.querySelectorAll(".tok[data-scopes]").forEach((el) => {
+        el.addEventListener("mouseenter", () => {
+          const scopes = el.getAttribute("data-scopes").split(" ");
+          const text = el.textContent;
+          const lineNo = Number(el.getAttribute("data-line")) + 1;
+          hoveredToken = { text, scopes, lineNo };
+          updateInspector(hoveredToken);
+          renderThemeRules(scopes);
+        });
+        el.addEventListener("mouseleave", () => {
+          hoveredToken = null;
+          const cur = STEPS[currentStep];
+          updateInspector(null);
+          renderThemeRules(cur.focusToken ? cur.focusToken.scopes : cur.scopeStack);
+        });
+      });
+    }
+
+    function updateInspector(info) {
+      const bar = $("inspector-bar");
+      if (!info) {
+        bar.innerHTML = `悬停代码中的任意已扫描 Token，可查看其完整 Scope 栈。`;
+        return;
+      }
+      bar.innerHTML = `<strong>${escapeHtml(JSON.stringify(info.text))}</strong> (L${info.lineNo}) → <span>${escapeHtml(info.scopes.join(" "))}</span>`;
+    }
+
+    function renderTokenRibbon(step) {
+      $("ribbon-line-label").textContent = `Line ${step.lineIndex + 1}`;
+      const container = $("token-chips");
+      const toks = step.lineTokens || [];
+      if (toks.length === 0) {
+        container.innerHTML = `<span style="color:var(--dim); font-size:11.5px;">尚未扫描到 Token...</span>`;
+        return;
+      }
+      const line = CODE_LINES[step.lineIndex];
+      container.innerHTML = toks.map((tok) => {
+        const text = line.slice(tok.start, tok.end);
+        const { winner } = resolveTheme(tok.scopes);
+        const symRule = resolveSymbolRule(tok.scopes);
+        const color = winner ? winner.color : "var(--syn-plain)";
+        const leaf = tok.scopes[tok.scopes.length - 1] || "source.ts";
+        return `<div class="token-chip ${symRule ? "is-sym" : ""}" title="${escapeHtml(tok.scopes.join(" "))}">
+          <span class="tc-text" style="color:${color}">${escapeHtml(text === " " ? "␣" : text)}</span>
+          <span class="tc-scope">${escapeHtml(leaf)}</span>
+        </div>`;
+      }).join("");
+    }
+
+    function renderEngineInternals(step) {
+      // Context Stack
+      $("ctx-depth").textContent = `depth: ${step.contextStack.length}`;
+      $("context-stack").innerHTML = step.contextStack.map((f, idx) => {
+        const isTop = idx === step.contextStack.length - 1;
+        const metaInfo = f.metaScopeCount || f.metaContentScopeCount
+          ? `meta:${f.metaScopeCount}+${f.metaContentScopeCount}`
+          : "root";
+        return `<div class="stack-item ${isTop ? "top" : ""}">
+          <span>${idx}: ${escapeHtml(f.name)}</span>
+          <span class="stack-badge">${metaInfo}</span>
+        </div>`;
+      }).join("");
+
+      // Scope Stack
+      $("scope-depth").textContent = `depth: ${step.scopeStack.length}`;
+      $("scope-stack").innerHTML = step.scopeStack.map((sc, idx) => {
+        const isTop = idx === step.scopeStack.length - 1;
+        const kindCls = idx === 0 ? "scope-root" : sc.startsWith("meta.") ? "scope-meta" : "scope-leaf";
+        return `<div class="stack-item ${kindCls} ${isTop ? "top" : ""}">
+          <span>${escapeHtml(sc)}</span>
+        </div>`;
+      }).join("");
+
+      // ScopeEvent Stream
+      const evs = step.lineEvents || [];
+      $("ev-count").textContent = `${evs.length} events`;
+      const evBox = $("event-stream");
+      if (evs.length === 0) {
+        evBox.innerHTML = `<div class="empty-hint">当前行暂无 ScopeEvent</div>`;
+      } else {
+        evBox.innerHTML = evs.map((ev) => {
+          if (ev.op === "push") {
+            return `<div class="ev-item ev-push"><span class="ev-off">@${ev.offset}</span><span class="ev-op-push">+push</span> ${escapeHtml(ev.scopes.join(", "))}</div>`;
+          }
+          return `<div class="ev-item ev-pop"><span class="ev-off">@${ev.offset}</span><span class="ev-op-pop">-pop</span> (${ev.count})</div>`;
+        }).join("");
+        evBox.scrollTop = evBox.scrollHeight;
+      }
+    }
+
+    function renderThemeRules(scopes) {
+      const { winner, scores } = resolveTheme(scopes || []);
+      const container = $("theme-rules");
+      container.innerHTML = THEME_RULES.map((rule) => {
+        const isWinner = winner && winner.id === rule.id;
+        const sc = scores[rule.id] || 0;
+        return `<div class="theme-rule ${isWinner ? "winner" : ""}">
+          <span class="swatch" style="background:${rule.color}"></span>
+          <span>${rule.label}</span>
+          <span class="rule-score">${sc > 0 ? `score: ${sc}` : "0"}</span>
+        </div>`;
+      }).join("");
+    }
+
+    function fuzzyMatch(query, target) {
+      if (!query) return true;
+      const q = query.toLowerCase();
+      const t = target.toLowerCase();
+      let qi = 0;
+      for (let i = 0; i < t.length && qi < q.length; i++) {
+        if (t[i] === q[qi]) qi++;
+      }
+      return qi === q.length;
+    }
+
+    function renderSymbolPanel(step) {
+      // Rules
+      const hitRuleId = step.newSymbol ? step.newSymbol.ruleId : null;
+      $("sym-rules").innerHTML = SYMBOL_RULES.map((r) => `
+        <div class="sym-rule-item ${hitRuleId === r.id ? "sym-rule-hit" : ""}">
+          <span>${r.selector}</span>
+          <span class="sym-kind ${r.kind}">${r.kind}</span>
+        </div>
+      `).join("");
+
+      // Indexed Symbols
+      const allSyms = step.indexedSymbols || [];
+      const filtered = allSyms.filter((s) => fuzzyMatch(searchQuery, s.name));
+      $("sym-stats").textContent = `${allSyms.length} symbol${allSyms.length === 1 ? "" : "s"}`;
+
+      const listEl = $("sym-list");
+      if (filtered.length === 0) {
+        listEl.innerHTML = `<div class="empty-hint">${allSyms.length === 0 ? "尚未提取到 Symbol..." : "无匹配结果"}</div>`;
+        return;
+      }
+
+      listEl.innerHTML = filtered.map((sym) => {
+        const isNew = step.newSymbol && step.newSymbol.name === sym.name && step.newSymbol.line === sym.line;
+        return `<div class="sym-entry ${isNew ? "sym-new" : ""}" data-jump-line="${sym.line - 1}">
+          <span class="sym-kind ${sym.kind}">${sym.kind}</span>
+          <span style="font-weight:600; color:var(--text);">${escapeHtml(sym.name)}</span>
+          <span class="sym-loc">L${sym.line}:${sym.column}</span>
+        </div>`;
+      }).join("");
+
+      listEl.querySelectorAll(".sym-entry").forEach((el) => {
+        el.addEventListener("click", () => {
+          const lineIdx = Number(el.getAttribute("data-jump-line"));
+          const row = document.querySelector(`[data-line-row="${lineIdx}"]`);
+          if (row) {
+            row.style.transition = "background 0.2s";
+            row.style.background = "rgba(251, 191, 36, 0.25)";
+            setTimeout(() => { row.style.background = ""; }, 650);
+          }
+        });
+      });
+    }
+
+    function renderStep(idx) {
+      currentStep = Math.max(0, Math.min(STEPS.length - 1, idx));
+      const step = STEPS[currentStep];
+
+      $("scrubber").max = STEPS.length - 1;
+      $("scrubber").value = currentStep;
+      $("step-badge").textContent = `${currentStep} / ${STEPS.length - 1}`;
+
+      const pill = $("stage-pill");
+      pill.textContent = step.stage;
+      pill.className = "stage-pill " + (step.stageKind || "");
+      $("narration-text").innerHTML = step.narration;
+
+      $("btn-prev").disabled = currentStep === 0;
+      $("btn-next").disabled = currentStep === STEPS.length - 1;
+
+      renderYamlPanel(step);
+      renderCodeView(step);
+      renderTokenRibbon(step);
+      renderEngineInternals(step);
+      renderThemeRules(step.focusToken ? step.focusToken.scopes : step.scopeStack);
+      renderSymbolPanel(step);
+    }
+
+    // Playback Controls
+    function stopPlay() {
+      isPlaying = false;
+      if (timerId) {
+        clearInterval(timerId);
+        timerId = null;
+      }
+      $("btn-play").textContent = "▶ 播放";
+    }
+
+    function startPlay() {
+      if (currentStep >= STEPS.length - 1) {
+        renderStep(0);
+      }
+      isPlaying = true;
+      $("btn-play").textContent = "⏸ 暂停";
+      const delay = Number($("speed-select").value);
+      timerId = setInterval(() => {
+        if (currentStep >= STEPS.length - 1) {
+          stopPlay();
+          return;
+        }
+        renderStep(currentStep + 1);
+      }, delay);
+    }
+
+    $("btn-play").addEventListener("click", () => {
+      if (isPlaying) stopPlay();
+      else startPlay();
+    });
+    $("btn-prev").addEventListener("click", () => {
+      stopPlay();
+      renderStep(currentStep - 1);
+    });
+    $("btn-next").addEventListener("click", () => {
+      stopPlay();
+      renderStep(currentStep + 1);
+    });
+    $("btn-reset").addEventListener("click", () => {
+      stopPlay();
+      renderStep(0);
+    });
+    $("btn-end").addEventListener("click", () => {
+      stopPlay();
+      renderStep(STEPS.length - 1);
+    });
+    $("scrubber").addEventListener("input", (e) => {
+      stopPlay();
+      renderStep(Number(e.target.value));
+    });
+    $("speed-select").addEventListener("change", () => {
+      if (isPlaying) {
+        stopPlay();
+        startPlay();
+      }
+    });
+    $("sym-search").addEventListener("input", (e) => {
+      searchQuery = e.target.value;
+      renderSymbolPanel(STEPS[currentStep]);
+    });
+
+    // Focus mode toggle
+    document.querySelectorAll("[data-focus]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        focusMode = btn.getAttribute("data-focus");
+        document.querySelectorAll("[data-focus]").forEach((b) => b.classList.remove("active-tab"));
+        btn.classList.add("active-tab");
+        $("panel-highlight").classList.toggle("dimmed", focusMode === "index");
+        $("panel-index").classList.toggle("dimmed", focusMode === "highlight");
+      });
+    });
+
+    // Keyboard shortcuts
+    document.addEventListener("keydown", (e) => {
+      if (e.target.tagName === "INPUT" || e.target.tagName === "SELECT") return;
+      if (e.code === "Space") {
+        e.preventDefault();
+        if (isPlaying) stopPlay();
+        else startPlay();
+      } else if (e.code === "ArrowRight") {
+        e.preventDefault();
+        stopPlay();
+        renderStep(currentStep + 1);
+      } else if (e.code === "ArrowLeft") {
+        e.preventDefault();
+        stopPlay();
+        renderStep(currentStep - 1);
+      } else if (e.key === "r" || e.key === "R") {
+        e.preventDefault();
+        stopPlay();
+        renderStep(0);
+      }
+    });
+
+    // Initial render
+    renderStep(0);
+  </script>
+</body>
+</html>
