@@ -20,6 +20,7 @@ export {
   type HighlightLineResult,
   type LineHighlightEntry,
   type ParserState,
+  type PositionInspection,
   type ResumeContext,
   type RewindRequest,
   type Token,

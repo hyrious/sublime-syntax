@@ -29,8 +29,10 @@
 
     .app {
       display: grid;
-      grid-template-rows: 42px 1fr 28px;
+      grid-template-rows: 42px minmax(0, 1fr) 56px;
+      grid-template-columns: minmax(0, 1fr);
       height: 100vh;
+      overflow: hidden;
     }
 
     header {
@@ -50,7 +52,7 @@
       color: var(--text);
     }
 
-    select, input {
+    select, input, button {
       background: var(--bg);
       color: var(--text);
       border: 1px solid var(--border);
@@ -60,8 +62,16 @@
       outline: none;
     }
 
-    select:focus, input:focus {
+    select:focus, input:focus, button:focus {
       border-color: var(--accent);
+    }
+
+    button {
+      cursor: pointer;
+    }
+    button:hover {
+      border-color: var(--accent);
+      color: var(--accent);
     }
 
     .metrics {
@@ -81,6 +91,7 @@
       display: flex;
       flex-direction: column;
       min-height: 0;
+      min-width: 0;
       border-right: 1px solid var(--border);
     }
     .pane:last-child { border-right: none; }
@@ -89,7 +100,9 @@
       display: flex;
       align-items: center;
       justify-content: space-between;
-      padding: 6px 10px;
+      gap: 8px;
+      min-height: 30px;
+      padding: 4px 10px;
       font-size: 11px;
       text-transform: uppercase;
       letter-spacing: 0.05em;
@@ -98,7 +111,23 @@
       border-bottom: 1px solid var(--border);
     }
 
-    textarea#editor {
+    .pane-header select {
+      max-width: 240px;
+      padding: 2px 6px;
+      font-size: 11px;
+      font-family: var(--mono);
+      text-transform: none;
+      letter-spacing: 0;
+    }
+
+    .pane-hint {
+      font-size: 10px;
+      text-transform: none;
+      letter-spacing: 0;
+      opacity: 0.75;
+    }
+
+    textarea#grammar {
       flex: 1;
       width: 100%;
       margin: 0;
@@ -108,47 +137,128 @@
       background: var(--bg);
       color: var(--text);
       font-family: var(--mono);
-      font-size: 13px;
-      line-height: 1.55;
+      font-size: 12.5px;
+      line-height: 19px;
       tab-size: 2;
+      white-space: pre;
+      overflow: auto;
       outline: none;
     }
 
-    #preview {
-      flex: 1;
+    .error-bar {
+      padding: 6px 10px;
+      background: rgba(191, 97, 106, 0.16);
+      border-top: 1px solid rgba(191, 97, 106, 0.5);
+      color: #eb9da4;
+      font-family: var(--mono);
+      font-size: 11px;
+      line-height: 1.4;
+      white-space: pre-wrap;
+      max-height: 96px;
       overflow: auto;
-      margin: 0;
-      padding: 12px 0;
+    }
+
+    /* Simple code editor: transparent textarea overlaid on syntax-highlighted backdrop */
+    .code-editor {
+      flex: 1;
+      display: flex;
+      min-height: 0;
+      position: relative;
+      overflow: hidden;
+      background: var(--bg);
+    }
+
+    .gutter {
+      width: 44px;
+      flex-shrink: 0;
+      overflow: hidden;
+      padding: 12px 0 48px;
+      border-right: 1px solid var(--border);
+      background: var(--bg);
       font-family: var(--mono);
       font-size: 13px;
-      line-height: 1.55;
+      line-height: 20px;
+      color: var(--muted);
+      text-align: right;
+      user-select: none;
+    }
+
+    .gutter-line {
+      height: 20px;
+      padding-right: 10px;
+    }
+    .gutter-line.active {
+      background: var(--highlight-line);
+      color: var(--accent);
+    }
+
+    .editor-stack {
+      position: relative;
+      flex: 1;
+      min-width: 0;
+      overflow: hidden;
+    }
+
+    .editor-backdrop,
+    .editor-input {
+      position: absolute;
+      inset: 0;
+      margin: 0;
+      border: 0;
+      font-family: var(--mono);
+      font-size: 13px;
+      line-height: 20px;
+      tab-size: 2;
+      letter-spacing: normal;
+      word-spacing: normal;
+      font-kerning: none;
+      font-variant-ligatures: none;
+    }
+
+    .editor-backdrop {
+      z-index: 1;
+      overflow: hidden;
+      background: var(--bg);
+      color: var(--text);
+    }
+
+    .backdrop-content {
+      min-width: 100%;
+      width: max-content;
+      padding: 12px 48px 48px 0;
     }
 
     .code-line {
-      display: flex;
-      padding: 0 12px 0 0;
-      min-height: 1.55em;
+      height: 20px;
+      padding-left: 12px;
+      white-space: pre;
     }
     .code-line.active {
       background: var(--highlight-line);
     }
 
-    .line-no {
-      width: 42px;
-      flex-shrink: 0;
-      text-align: right;
-      padding-right: 12px;
-      color: var(--muted);
-      user-select: none;
-    }
-
-    .line-code {
-      white-space: pre;
-    }
-
-    .tok:hover {
+    .tok.hovered {
       outline: 1px solid rgba(136, 192, 208, 0.45);
       border-radius: 2px;
+    }
+
+    .editor-input {
+      z-index: 2;
+      width: 100%;
+      height: 100%;
+      padding: 12px 24px 24px 12px;
+      resize: none;
+      overflow: auto;
+      white-space: pre;
+      outline: none;
+      background: transparent;
+      color: transparent;
+      -webkit-text-fill-color: transparent;
+      caret-color: var(--text);
+    }
+
+    .editor-input::selection {
+      background: rgba(136, 192, 208, 0.28);
     }
 
     .sidebar-search {
@@ -199,23 +309,142 @@
       color: var(--muted);
     }
 
-    footer {
+    footer.inspector {
       display: flex;
       align-items: center;
+      height: 56px;
+      min-width: 0;
+      overflow: hidden;
       padding: 0 12px;
       background: var(--surface);
       border-top: 1px solid var(--border);
       font-family: var(--mono);
       font-size: 11px;
       color: var(--muted);
+    }
+
+    .inspect-empty {
       white-space: nowrap;
       overflow: hidden;
       text-overflow: ellipsis;
     }
-    footer strong {
+
+    .inspect-content {
+      display: flex;
+      align-items: stretch;
+      gap: 10px;
+      width: 100%;
+      min-width: 0;
+    }
+    .inspect-content[hidden] {
+      display: none;
+    }
+
+    .inspect-loc {
+      display: flex;
+      align-items: center;
+      justify-content: flex-end;
+      min-width: 48px;
+      padding-right: 10px;
+      border-right: 1px solid var(--border);
       color: var(--accent);
-      font-weight: 500;
-      margin-right: 8px;
+      font-weight: 600;
+      flex-shrink: 0;
+    }
+
+    .inspect-rows {
+      flex: 1;
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+
+    .inspect-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      min-width: 0;
+      line-height: 18px;
+    }
+
+    .inspect-label {
+      width: 52px;
+      flex-shrink: 0;
+      font-family: var(--sans);
+      font-size: 10px;
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      color: var(--muted);
+    }
+
+    .inspect-items {
+      flex: 1;
+      min-width: 0;
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      overflow-x: auto;
+      white-space: nowrap;
+      scrollbar-width: none;
+    }
+    .inspect-items::-webkit-scrollbar {
+      display: none;
+    }
+
+    .scope-item {
+      color: var(--muted);
+    }
+    .scope-item.leaf {
+      color: var(--text);
+    }
+
+    .ctx-sep {
+      color: var(--muted);
+      opacity: 0.55;
+      user-select: none;
+    }
+
+    .ctx-item {
+      display: inline-flex;
+      align-items: center;
+      padding: 0 5px;
+      height: 18px;
+      border-radius: 3px;
+      border: 1px solid var(--border);
+      background: var(--bg);
+      color: var(--text);
+      font-family: var(--mono);
+      font-size: 11px;
+      line-height: 1;
+      flex-shrink: 0;
+    }
+    button.ctx-item {
+      cursor: pointer;
+    }
+    button.ctx-item:hover {
+      border-color: var(--accent);
+      color: var(--accent);
+    }
+    .ctx-item.active {
+      border-color: rgba(136, 192, 208, 0.55);
+      background: rgba(136, 192, 208, 0.12);
+      color: var(--accent);
+    }
+    .ctx-item.anon {
+      font-style: italic;
+      color: var(--muted);
+    }
+    .ctx-item.active.anon {
+      color: var(--accent);
+    }
+    .ctx-syntax {
+      color: var(--muted);
+    }
+    .ctx-hash {
+      color: var(--muted);
+      opacity: 0.6;
     }
   </style>
 </head>
@@ -229,18 +458,34 @@
         <option value="json">JSON (Official)</option>
         <option value="markdown">Markdown + Embedded Official Go &amp; TS</option>
       </select>
+      <button id="reset" type="button" title="Reset grammar and code to preset defaults">Reset</button>
       <span class="metrics" id="metrics">Ready</span>
     </header>
 
     <main>
       <section class="pane">
-        <div class="pane-header"><span>Source</span></div>
-        <textarea id="editor" spellcheck="false"></textarea>
+        <div class="pane-header">
+          <span>Grammar</span>
+          <select id="grammar-file" title="Select syntax file to edit"></select>
+        </div>
+        <textarea id="grammar" spellcheck="false" wrap="off"></textarea>
+        <div id="grammar-error" class="error-bar" hidden></div>
       </section>
 
       <section class="pane">
-        <div class="pane-header"><span>Highlighted (hover to inspect scope stack)</span></div>
-        <div id="preview"></div>
+        <div class="pane-header">
+          <span>Test Code</span>
+          <span class="pane-hint">hover or move cursor to inspect scope &amp; context</span>
+        </div>
+        <div class="code-editor">
+          <div id="gutter" class="gutter" aria-hidden="true"></div>
+          <div class="editor-stack">
+            <div id="backdrop" class="editor-backdrop" aria-hidden="true">
+              <div id="backdrop-content" class="backdrop-content"></div>
+            </div>
+            <textarea id="editor" class="editor-input" spellcheck="false" autocomplete="off" autocorrect="off" autocapitalize="off" wrap="off"></textarea>
+          </div>
+        </div>
       </section>
 
       <aside class="pane">
@@ -255,7 +500,22 @@
       </aside>
     </main>
 
-    <footer id="scope-bar">Hover any token in the highlighted pane to inspect its Sublime scope stack.</footer>
+    <footer id="inspector" class="inspector">
+      <div id="inspect-empty" class="inspect-empty">Hover or move cursor in the code editor to inspect its Sublime scope &amp; context stack.</div>
+      <div id="inspect-content" class="inspect-content" hidden>
+        <div id="inspect-loc" class="inspect-loc"></div>
+        <div class="inspect-rows">
+          <div class="inspect-row">
+            <span class="inspect-label">Scope</span>
+            <div id="inspect-scopes" class="inspect-items"></div>
+          </div>
+          <div class="inspect-row">
+            <span class="inspect-label">Context</span>
+            <div id="inspect-contexts" class="inspect-items"></div>
+          </div>
+        </div>
+      </div>
+    </footer>
   </div>
 
   <script type="module" src="/main.ts"></script>

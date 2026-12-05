@@ -312,4 +312,122 @@ contexts:
       { text: "42", scopes: ["source.cap", "meta.assign", "constant.numeric"] },
     ]);
   });
+
+  it("inspects scopes and context stacks on demand via inspectPosition using cached line states", () => {
+    const js = `
+%YAML 1.2
+---
+scope: source.js
+version: 2
+contexts:
+  main:
+    - match: '"'
+      push: string
+    - match: '\\('
+      branch_point: paren
+      branch:
+        - try_arrow
+        - fallback_group
+  string:
+    - meta_scope: string.quoted
+    - match: '"'
+      pop: true
+  try_arrow:
+    - match: '\\)'
+      set: after_paren
+    - match: '\\w+'
+      scope: variable.parameter
+  after_paren:
+    - match: '=>'
+      scope: storage.type.function.arrow
+      pop: true
+    - match: '\\S'
+      fail: paren
+  fallback_group:
+    - match: '\\)'
+      pop: true
+    - match: '\\w+'
+      scope: variable.other
+`;
+    const html = `
+%YAML 1.2
+---
+scope: text.html
+version: 2
+contexts:
+  main:
+    - match: '<script>'
+      scope: entity.name.tag.open
+      embed: scope:source.js
+      embed_scope: meta.embedded.js
+      escape: '(?=</script>)'
+    - match: '</script>'
+      scope: entity.name.tag.close
+`;
+    const ir = compileSyntax({
+      entry: "Packages/HTML/HTML.sublime-syntax",
+      files: {
+        "Packages/JS/JS.sublime-syntax": js,
+        "Packages/HTML/HTML.sublime-syntax": html,
+      },
+    });
+    const hl = createHighlighter(ir);
+    const lines = [
+      '<script>"hi" (a) + 1\n',
+      '"next"</script>',
+    ];
+    const { lineResults } = hl.highlightDocument(lines);
+
+    // Verify lineResults[0].endState is an independent snapshot (not mutated by line 1's </script> escape).
+    const ctxNames = (ids: readonly number[]) =>
+      ids.map((id) => ir.contexts[id].name?.replace(/^Packages\/[^/]+\//, ""));
+    expect(ctxNames(lineResults[0].endState.contextStack.map((f) => f.contextId))).toEqual([
+      "HTML.sublime-syntax#main",
+      "JS.sublime-syntax#main",
+    ]);
+    expect(ctxNames(lineResults[1].endState.contextStack.map((f) => f.contextId))).toEqual([
+      "HTML.sublime-syntax#main",
+    ]);
+
+    const inspect = (lineIdx: number, col: number) => {
+      const startState = lineIdx == 0 ? hl.createState() : lineResults[lineIdx - 1].endState;
+      const res = hl.inspectPosition(lines[lineIdx], col, startState);
+      return {
+        scopes: res.scopes.map((id) => ir.scopes[id]),
+        contexts: ctxNames(res.contexts),
+      };
+    };
+
+    // Line 0: `<script>` at col 0
+    expect(inspect(0, 0)).toEqual({
+      scopes: ["text.html", "entity.name.tag.open"],
+      contexts: ["HTML.sublime-syntax#main"],
+    });
+    // Line 0: `"hi"` at col 9 ('h')
+    expect(inspect(0, 9)).toEqual({
+      scopes: ["text.html", "meta.embedded.js", "string.quoted"],
+      contexts: ["HTML.sublime-syntax#main", "JS.sublime-syntax#main", "JS.sublime-syntax#string"],
+    });
+    // Line 0: `(a) + 1` -> same-line branch failed on '+', rewound to fallback_group -> 'a' at col 14
+    expect(inspect(0, 14)).toEqual({
+      scopes: ["text.html", "meta.embedded.js", "variable.other"],
+      contexts: ["HTML.sublime-syntax#main", "JS.sublime-syntax#main", "JS.sublime-syntax#fallback_group"],
+    });
+    // Line 0: `+` at col 17 (after ')' popped fallback_group)
+    expect(inspect(0, 17)).toEqual({
+      scopes: ["text.html", "meta.embedded.js"],
+      contexts: ["HTML.sublime-syntax#main", "JS.sublime-syntax#main"],
+    });
+
+    // Line 1: `"next"` at col 1 (starts from cached lineResults[0].endState)
+    expect(inspect(1, 1)).toEqual({
+      scopes: ["text.html", "meta.embedded.js", "string.quoted"],
+      contexts: ["HTML.sublime-syntax#main", "JS.sublime-syntax#main", "JS.sublime-syntax#string"],
+    });
+    // Line 1: `</script>` at col 6 (escaped back to HTML#main)
+    expect(inspect(1, 6)).toEqual({
+      scopes: ["text.html", "entity.name.tag.close"],
+      contexts: ["HTML.sublime-syntax#main"],
+    });
+  });
 });

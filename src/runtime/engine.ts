@@ -90,6 +90,11 @@ export interface TokenizeLineResult {
   readonly endState: ParserState;
 }
 
+export interface PositionInspection {
+  readonly scopes: ScopeId[];
+  readonly contexts: ContextId[];
+}
+
 export interface Highlighter {
   readonly ir: CompiledHighlighter;
   createState(): ParserState;
@@ -102,6 +107,14 @@ export interface Highlighter {
   // Highlight a multi-line document with cross-line branch/fail backtracking up to 128 lines.
   highlightDocument(lines: readonly string[]): DocumentHighlightResult;
   tokenizeDocument(lines: readonly string[]): Token[][];
+  // On-demand single-line inspection (Sublime-style): re-runs one line from its start state
+  // to return the exact scope stack and context stack at `column` with zero hot-path overhead.
+  inspectPosition(line: string, column: number, state: ParserState): PositionInspection;
+}
+
+interface InternalContextEvent {
+  readonly offset: number;
+  readonly contexts: ContextId[];
 }
 
 interface CapSpan {
@@ -230,6 +243,43 @@ function emitCaptures(
   }
 }
 
+function applySingleScopeEvent(
+  ev: ScopeEvent,
+  scopeStack: ScopeId[],
+  clearStack: ScopeId[][],
+): void {
+  switch (ev.op) {
+    case "push":
+      for (let j = 0; j < ev.scopes.length; j++) {
+        scopeStack.push(ev.scopes[j]);
+      }
+      break;
+    case "pop":
+      if (ev.count > 0) {
+        scopeStack.splice(Math.max(0, scopeStack.length - ev.count), ev.count);
+      }
+      break;
+    case "clear":
+      if (ev.count == "all") {
+        clearStack.push(scopeStack.slice());
+        scopeStack.length = 0;
+      } else {
+        const n = Math.min(ev.count, scopeStack.length);
+        clearStack.push(scopeStack.splice(scopeStack.length - n, n));
+      }
+      break;
+    case "restore": {
+      const restored = clearStack.pop();
+      if (restored != null) {
+        for (let j = 0; j < restored.length; j++) {
+          scopeStack.push(restored[j]);
+        }
+      }
+      break;
+    }
+  }
+}
+
 export function applyScopeEvents(
   lineLength: number,
   initialScopes: readonly ScopeId[],
@@ -251,37 +301,7 @@ export function applyScopeEvents(
       });
       pos = ev.offset;
     }
-
-    switch (ev.op) {
-      case "push":
-        for (let j = 0; j < ev.scopes.length; j++) {
-          scopeStack.push(ev.scopes[j]);
-        }
-        break;
-      case "pop":
-        if (ev.count > 0) {
-          scopeStack.splice(Math.max(0, scopeStack.length - ev.count), ev.count);
-        }
-        break;
-      case "clear":
-        if (ev.count == "all") {
-          clearStack.push(scopeStack.slice());
-          scopeStack.length = 0;
-        } else {
-          const n = Math.min(ev.count, scopeStack.length);
-          clearStack.push(scopeStack.splice(scopeStack.length - n, n));
-        }
-        break;
-      case "restore": {
-        const restored = clearStack.pop();
-        if (restored != null) {
-          for (let j = 0; j < restored.length; j++) {
-            scopeStack.push(restored[j]);
-          }
-        }
-        break;
-      }
-    }
+    applySingleScopeEvent(ev, scopeStack, clearStack);
   }
 
   if (pos < lineLength) {
@@ -293,6 +313,24 @@ export function applyScopeEvents(
   }
 
   return tokens;
+}
+
+function snapshotContexts(state: ParserState): ContextId[] {
+  const stack = state.contextStack;
+  const ids: ContextId[] = new Array(stack.length);
+  for (let i = 0; i < stack.length; i++) {
+    ids[i] = stack[i].contextId;
+  }
+  return ids;
+}
+
+function recordContexts(
+  contextEvents: InternalContextEvent[] | undefined,
+  offset: number,
+  state: ParserState,
+): void {
+  if (contextEvents == null) return;
+  contextEvents.push({ offset, contexts: snapshotContexts(state) });
 }
 
 function createFrame(
@@ -486,7 +524,8 @@ export class RuntimeHighlighter implements Highlighter {
           ? lineResults[i].startClearStack
           : state.clearStack.map((s) => s.slice());
 
-      // Mutate `state` in place along the forward path; snapshots are cloned only on `branch`.
+      // Mutate `state` in place during the line, then store an independent snapshot on the entry
+      // so incremental re-highlighting and on-demand inspection can safely reuse any line's endState.
       const res = this.runLineInPlace(lines[i], state, pendingResume);
       pendingResume = undefined;
 
@@ -505,7 +544,7 @@ export class RuntimeHighlighter implements Highlighter {
         startScopes,
         startClearStack,
         events: res.events,
-        endState: res.endState,
+        endState: cloneState(res.endState),
       };
       if (i < lineResults.length) {
         lineResults[i] = entry;
@@ -531,12 +570,38 @@ export class RuntimeHighlighter implements Highlighter {
     return result;
   }
 
+  inspectPosition(line: string, column: number, inputState: ParserState): PositionInspection {
+    const col = Math.max(0, Math.min(column, line.length));
+    const contextEvents: InternalContextEvent[] = [];
+    const { events } = this.runLineInPlace(line, cloneState(inputState), undefined, contextEvents);
+
+    const scopeStack = inputState.scopeStack.slice();
+    const clearStack = inputState.clearStack.map((s) => s.slice());
+    for (let i = 0; i < events.length; i++) {
+      const ev = events[i];
+      if (ev.offset > col) break;
+      applySingleScopeEvent(ev, scopeStack, clearStack);
+    }
+
+    let contexts = snapshotContexts(inputState);
+    for (let i = 0; i < contextEvents.length; i++) {
+      const cev = contextEvents[i];
+      if (cev.offset > col) break;
+      contexts = cev.contexts;
+    }
+
+    return { scopes: scopeStack, contexts: contexts.slice() };
+  }
+
   private runLineInPlace(
     line: string,
     state: ParserState,
     resume?: ResumeContext,
+    contextEvents?: InternalContextEvent[],
   ): HighlightLineResult {
     const events: ScopeEvent[] = resume != null ? resume.prefixEvents.slice() : [];
+    const branchContextPrefixes =
+      contextEvents != null ? new Map<BranchPoint, InternalContextEvent[]>() : undefined;
     const runner = this.runner;
     const contexts = this.ir.contexts;
     runner.beginLine();
@@ -634,6 +699,7 @@ export class RuntimeHighlighter implements Highlighter {
         while (state.contextStack.length > earliestEscape.popToDepth) {
           popFrameCompletely(state, events, earliestEscapeMatch.start);
         }
+        recordContexts(contextEvents, earliestEscapeMatch.start, state);
         if (
           earliestEscape.escapeCaptures != null &&
           earliestEscapeMatch.end > earliestEscapeMatch.start
@@ -701,6 +767,7 @@ export class RuntimeHighlighter implements Highlighter {
           ) {
             state.embedEscapes.pop();
           }
+          recordContexts(contextEvents, end, state);
         } else {
           emitMatchScopes(events, pattern, match);
         }
@@ -737,6 +804,7 @@ export class RuntimeHighlighter implements Highlighter {
           state.contextStack.push(createFrame(ctx, nextDynProtos, suppressProto, 0));
           enteredContexts.push(ctx);
         }
+        recordContexts(contextEvents, start, state);
 
         emitMatchScopes(events, pattern, match);
 
@@ -767,6 +835,7 @@ export class RuntimeHighlighter implements Highlighter {
             state.contextStack.push(createFrame(ctx, nextDynProtos, false, 0));
             entered.push(ctx);
           }
+          recordContexts(contextEvents, start, state);
           emitMatchScopes(events, pattern, match);
           for (let i = 0; i < entered.length; i++) {
             pushScopes(state, events, end, entered[i].metaContentScope);
@@ -831,12 +900,16 @@ export class RuntimeHighlighter implements Highlighter {
             pushScopes(state, events, end, ctx.metaContentScope);
             state.contextStack.push(createFrame(ctx, nextDynProtos, suppressProto, 0));
           }
+          recordContexts(contextEvents, end, state);
         }
       } else if (action.kind == "embed") {
         if (action.pop > 0) {
           const popCount = Math.min(action.pop, Math.max(0, state.contextStack.length - 1));
           for (let p = 0; p < popCount; p++) {
             popFrameCompletely(state, events, start);
+          }
+          if (popCount > 0) {
+            recordContexts(contextEvents, start, state);
           }
         }
 
@@ -867,6 +940,7 @@ export class RuntimeHighlighter implements Highlighter {
           state.contextStack.push(
             createFrame(targetCtx, nextDynProtos, false, effectiveEmbedScopes.length),
           );
+          recordContexts(contextEvents, end, state);
           state.embedEscapes.push({
             escapeRegex: action.escape,
             escapeCaptures: action.escapeCaptures,
@@ -880,6 +954,9 @@ export class RuntimeHighlighter implements Highlighter {
           for (let p = 0; p < popCount; p++) {
             popFrameCompletely(state, events, start);
           }
+          if (popCount > 0) {
+            recordContexts(contextEvents, start, state);
+          }
         }
 
         emitMatchScopes(events, pattern, match);
@@ -887,7 +964,7 @@ export class RuntimeHighlighter implements Highlighter {
         if (action.alternatives.length > 0 && state.contextStack.length < MAX_STACK_DEPTH) {
           const snapshot = cloneState(state);
           const stackDepth = state.contextStack.length;
-          state.branchPoints.push({
+          const bp: BranchPoint = {
             name: action.branchPoint,
             alternatives: action.alternatives,
             nextAlternative: 1,
@@ -897,7 +974,11 @@ export class RuntimeHighlighter implements Highlighter {
             prefixEvents: events.slice(),
             withPrototype: pattern.withPrototype,
             stackDepth,
-          });
+          };
+          state.branchPoints.push(bp);
+          if (branchContextPrefixes != null && contextEvents != null) {
+            branchContextPrefixes.set(bp, contextEvents.slice());
+          }
 
           const firstCtx = contexts[action.alternatives[0]];
           const parentDynamicProtos =
@@ -913,6 +994,7 @@ export class RuntimeHighlighter implements Highlighter {
           pushScopes(state, events, end, firstCtx.metaScope);
           pushScopes(state, events, end, firstCtx.metaContentScope);
           state.contextStack.push(createFrame(firstCtx, nextDynProtos, false, 0));
+          recordContexts(contextEvents, end, state);
         }
       } else if (action.kind == "fail") {
         let bpIdx = -1;
@@ -943,6 +1025,12 @@ export class RuntimeHighlighter implements Highlighter {
             restoredState.branchPoints.push(updatedBp);
 
             const restoredEvents = bp.prefixEvents.slice();
+            const savedCtxPrefix = branchContextPrefixes?.get(bp);
+            if (branchContextPrefixes != null && savedCtxPrefix != null) {
+              branchContextPrefixes.set(updatedBp, savedCtxPrefix);
+            }
+            const restoredContextEvents =
+              contextEvents != null ? (savedCtxPrefix?.slice() ?? []) : undefined;
             const nextCtx = contexts[nextAltId];
             const parentDynamicProtos =
               restoredState.contextStack[restoredState.contextStack.length - 1].dynamicPrototypes;
@@ -957,12 +1045,19 @@ export class RuntimeHighlighter implements Highlighter {
             pushScopes(restoredState, restoredEvents, bp.cursor, nextCtx.metaScope);
             pushScopes(restoredState, restoredEvents, bp.cursor, nextCtx.metaContentScope);
             restoredState.contextStack.push(createFrame(nextCtx, nextDynProtos, false, 0));
+            recordContexts(restoredContextEvents, bp.cursor, restoredState);
 
             if (bp.line == state.line) {
               state = restoredState;
               events.length = 0;
               for (let j = 0; j < restoredEvents.length; j++) {
                 events.push(restoredEvents[j]);
+              }
+              if (contextEvents != null && restoredContextEvents != null) {
+                contextEvents.length = 0;
+                for (let j = 0; j < restoredContextEvents.length; j++) {
+                  contextEvents.push(restoredContextEvents[j]);
+                }
               }
               cursor = bp.cursor;
               zeroWidthSteps = 0;

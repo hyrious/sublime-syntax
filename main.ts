@@ -1,10 +1,13 @@
 import {
+  applyScopeEvents,
   compileSyntax,
   createHighlighter,
   createSymbolIndex,
   parseSelector,
   parseTmPreferences,
   type Highlighter,
+  type LineHighlightEntry,
+  type PositionInspection,
   type ScopeSelector,
   type SymbolEntry,
   type SymbolRule,
@@ -275,24 +278,104 @@ function styleForScopes(scopeNames: readonly string[]): { color?: string; style?
 }
 
 const presetEl = document.getElementById("preset") as HTMLSelectElement;
+const resetEl = document.getElementById("reset") as HTMLButtonElement;
+const grammarFileEl = document.getElementById("grammar-file") as HTMLSelectElement;
+const grammarEl = document.getElementById("grammar") as HTMLTextAreaElement;
+const grammarErrorEl = document.getElementById("grammar-error") as HTMLDivElement;
+const gutterEl = document.getElementById("gutter") as HTMLDivElement;
+const backdropEl = document.getElementById("backdrop") as HTMLDivElement;
+const backdropContentEl = document.getElementById("backdrop-content") as HTMLDivElement;
 const editorEl = document.getElementById("editor") as HTMLTextAreaElement;
-const previewEl = document.getElementById("preview") as HTMLDivElement;
 const symbolsEl = document.getElementById("symbols") as HTMLUListElement;
 const symCountEl = document.getElementById("sym-count") as HTMLSpanElement;
 const symSearchEl = document.getElementById("sym-search") as HTMLInputElement;
 const metricsEl = document.getElementById("metrics") as HTMLSpanElement;
-const scopeBarEl = document.getElementById("scope-bar") as HTMLElement;
+const inspectEmptyEl = document.getElementById("inspect-empty") as HTMLDivElement;
+const inspectContentEl = document.getElementById("inspect-content") as HTMLDivElement;
+const inspectLocEl = document.getElementById("inspect-loc") as HTMLDivElement;
+const inspectScopesEl = document.getElementById("inspect-scopes") as HTMLDivElement;
+const inspectContextsEl = document.getElementById("inspect-contexts") as HTMLDivElement;
+
+const LINE_HEIGHT = 20;
+const EDITOR_PADDING_TOP = 12;
 
 const highlighterCache = new Map<string, { highlighter: Highlighter; compileMs: number }>();
+let currentEntry = "";
+let currentFiles: Record<string, string> = {};
+let currentGrammarFile = "";
 let currentHighlighter: Highlighter;
 let currentCompileMs = 0;
 let currentRules: readonly SymbolRule[] = [];
 const symbolIndex = createSymbolIndex();
 let allSymbols: SymbolEntry[] = [];
+let lastLinesWithNl: string[] = [];
+let lastLineResults: LineHighlightEntry[] = [];
 let activeLine = -1;
+let hoveredTok: HTMLElement | null = null;
+let lastInspectedKey = "";
+let compileTimer: number | undefined;
+
+function shortFileName(path: string): string {
+  const parts = path.split("/");
+  return parts[parts.length - 1] || path;
+}
+
+function setGrammarError(err: unknown) {
+  if (err == null) {
+    grammarErrorEl.hidden = true;
+    grammarErrorEl.textContent = "";
+  } else {
+    grammarErrorEl.hidden = false;
+    grammarErrorEl.textContent = err instanceof Error ? err.message : String(err);
+  }
+}
+
+function compileCurrentGrammar(): boolean {
+  try {
+    const t0 = performance.now();
+    const ir = compileSyntax({
+      entry: currentEntry,
+      files: currentFiles,
+      allowVersion1AsV2: true,
+    });
+    currentCompileMs = performance.now() - t0;
+    currentHighlighter = createHighlighter(ir);
+    setGrammarError(null);
+    return true;
+  } catch (err) {
+    setGrammarError(err);
+    return false;
+  }
+}
+
+function populateGrammarFiles(entry: string, files: Record<string, string>) {
+  grammarFileEl.innerHTML = "";
+  const paths = Object.keys(files);
+  // Put entry file first
+  paths.sort((a, b) => (a == entry ? -1 : b == entry ? 1 : a.localeCompare(b)));
+  for (const p of paths) {
+    const opt = document.createElement("option");
+    opt.value = p;
+    opt.textContent = p == entry ? `${shortFileName(p)} (entry)` : shortFileName(p);
+    opt.title = p;
+    grammarFileEl.appendChild(opt);
+  }
+  currentGrammarFile = entry;
+  grammarFileEl.value = entry;
+  grammarEl.value = currentFiles[entry] ?? "";
+  grammarEl.scrollTop = 0;
+  grammarEl.scrollLeft = 0;
+}
 
 function loadPreset(key: string) {
+  window.clearTimeout(compileTimer);
   const preset = PRESETS[key];
+  currentEntry = preset.entry;
+  currentFiles = { ...preset.files };
+  currentRules = preset.rules;
+  populateGrammarFiles(currentEntry, currentFiles);
+  setGrammarError(null);
+
   let cached = highlighterCache.get(key);
   if (cached == null) {
     const t0 = performance.now();
@@ -308,11 +391,38 @@ function loadPreset(key: string) {
 
   currentHighlighter = cached.highlighter;
   currentCompileMs = cached.compileMs;
-  currentRules = preset.rules;
   editorEl.value = preset.sample;
+  editorEl.scrollTop = 0;
+  editorEl.scrollLeft = 0;
   symSearchEl.value = "";
   activeLine = -1;
+  clearInspection();
   renderAll();
+}
+
+function syncScroll() {
+  backdropEl.scrollTop = editorEl.scrollTop;
+  backdropEl.scrollLeft = editorEl.scrollLeft;
+  gutterEl.scrollTop = editorEl.scrollTop;
+}
+
+function updateActiveLineUI() {
+  const gutterLines = gutterEl.children;
+  const codeLines = backdropContentEl.children;
+  for (let i = 0; i < codeLines.length; i++) {
+    const isTarget = i + 1 == activeLine;
+    codeLines[i].classList.toggle("active", isTarget);
+    if (gutterLines[i]) gutterLines[i].classList.toggle("active", isTarget);
+  }
+}
+
+function scrollToLine(line: number) {
+  const targetTop = Math.max(
+    0,
+    EDITOR_PADDING_TOP + (line - 1) * LINE_HEIGHT - editorEl.clientHeight / 2 + LINE_HEIGHT / 2,
+  );
+  editorEl.scrollTop = targetTop;
+  syncScroll();
 }
 
 function renderSymbols() {
@@ -329,12 +439,8 @@ function renderSymbols() {
     li.addEventListener("click", () => {
       symbolIndex.recordSelection(sym.name);
       activeLine = sym.line;
-      const lineNodes = previewEl.querySelectorAll<HTMLDivElement>(".code-line");
-      lineNodes.forEach((node, idx) => {
-        const isTarget = idx + 1 == activeLine;
-        node.classList.toggle("active", isTarget);
-        if (isTarget) node.scrollIntoView({ block: "center", behavior: "smooth" });
-      });
+      updateActiveLineUI();
+      scrollToLine(activeLine);
     });
     symbolsEl.appendChild(li);
   }
@@ -349,24 +455,27 @@ function renderAll() {
   const scopeTable = currentHighlighter.ir.scopes;
 
   const t0 = performance.now();
-  const allTokens = currentHighlighter.tokenizeDocument(linesWithNl);
+  const { lineResults } = currentHighlighter.highlightDocument(linesWithNl);
   const hlMs = performance.now() - t0;
+  lastLinesWithNl = linesWithNl;
+  lastLineResults = lineResults;
 
-  const frag = document.createDocumentFragment();
+  const gutterFrag = document.createDocumentFragment();
+  const codeFrag = document.createDocumentFragment();
+
   for (let i = 0; i < lines.length; i++) {
     const lineText = lines[i];
-    const tokens = allTokens[i];
+    const lr = lineResults[i];
+    const tokens = applyScopeEvents(linesWithNl[i].length, lr.startScopes, lr.startClearStack, lr.events);
+    const isActive = i + 1 == activeLine;
+
+    const noDiv = document.createElement("div");
+    noDiv.className = isActive ? "gutter-line active" : "gutter-line";
+    noDiv.textContent = String(i + 1);
+    gutterFrag.appendChild(noDiv);
 
     const lineDiv = document.createElement("div");
-    lineDiv.className = "code-line" + (i + 1 == activeLine ? " active" : "");
-
-    const noSpan = document.createElement("span");
-    noSpan.className = "line-no";
-    noSpan.textContent = String(i + 1);
-    lineDiv.appendChild(noSpan);
-
-    const codeSpan = document.createElement("span");
-    codeSpan.className = "line-code";
+    lineDiv.className = isActive ? "code-line active" : "code-line";
 
     for (let j = 0; j < tokens.length; j++) {
       const tok = tokens[j];
@@ -381,34 +490,236 @@ function renderAll() {
       if (styled.color) span.style.color = styled.color;
       if (styled.style == "italic") span.style.fontStyle = "italic";
       if (styled.style == "bold") span.style.fontWeight = "600";
-      span.dataset.scopes = names.join(" ");
-      span.dataset.loc = `${i + 1}:${tok.start}`;
-      codeSpan.appendChild(span);
+      span.dataset.line = String(i);
+      span.dataset.col = String(tok.start);
+      lineDiv.appendChild(span);
     }
 
-    lineDiv.appendChild(codeSpan);
-    frag.appendChild(lineDiv);
+    codeFrag.appendChild(lineDiv);
   }
 
   const t1 = performance.now();
   allSymbols = symbolIndex.indexFile("playground", code, currentHighlighter, currentRules);
   const idxMs = performance.now() - t1;
 
-  previewEl.innerHTML = "";
-  previewEl.appendChild(frag);
+  hoveredTok = null;
+  lastInspectedKey = "";
+  gutterEl.innerHTML = "";
+  gutterEl.appendChild(gutterFrag);
+  backdropContentEl.innerHTML = "";
+  backdropContentEl.appendChild(codeFrag);
+  syncScroll();
   renderSymbols();
 
   metricsEl.textContent = `${lines.length} lines · compile ${currentCompileMs.toFixed(1)}ms · highlight ${hlMs.toFixed(2)}ms · index ${idxMs.toFixed(2)}ms`;
 }
 
-previewEl.addEventListener("mouseover", (e) => {
-  const target = (e.target as HTMLElement).closest<HTMLElement>(".tok");
-  if (target == null) return;
-  scopeBarEl.innerHTML = `<strong>${target.dataset.loc}</strong>${target.dataset.scopes}`;
+function clearInspection() {
+  lastInspectedKey = "";
+  inspectEmptyEl.hidden = false;
+  inspectContentEl.hidden = true;
+}
+
+function parseContextName(fullName: string | undefined): {
+  syntaxPath: string;
+  syntaxShort: string;
+  ctxName: string;
+  isAnon: boolean;
+} {
+  if (!fullName) {
+    return { syntaxPath: "", syntaxShort: "", ctxName: "(anonymous)", isAnon: true };
+  }
+  const hashIdx = fullName.indexOf("#");
+  if (hashIdx == -1) {
+    return { syntaxPath: "", syntaxShort: "", ctxName: fullName, isAnon: fullName.includes(":anon") };
+  }
+  const syntaxPath = fullName.slice(0, hashIdx);
+  const ctxName = fullName.slice(hashIdx + 1);
+  const syntaxShort = shortFileName(syntaxPath).replace(/\.sublime-syntax$/, "");
+  return {
+    syntaxPath,
+    syntaxShort,
+    ctxName,
+    isAnon: ctxName.includes(":anon"),
+  };
+}
+
+function escapeRegExp(s: string): string {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function jumpToGrammarContext(syntaxPath: string, ctxName: string) {
+  const baseName = ctxName.replace(/\[.*$/, "");
+  // Find the file in currentFiles (or fall back to searching all loaded files for inherited contexts).
+  const candidatePaths = syntaxPath && syntaxPath in currentFiles
+    ? [syntaxPath, ...Object.keys(currentFiles).filter((p) => p != syntaxPath)]
+    : Object.keys(currentFiles);
+
+  const re = new RegExp(`^  ${escapeRegExp(baseName)}:\\s*(?:#.*)?$`, "m");
+  for (const path of candidatePaths) {
+    const src = currentFiles[path];
+    if (!src) continue;
+    const match = re.exec(src);
+    if (match != null) {
+      if (currentGrammarFile != path) {
+        currentGrammarFile = path;
+        grammarFileEl.value = path;
+        grammarEl.value = src;
+      }
+      const lineIdx = src.slice(0, match.index).split("\n").length - 1;
+      grammarEl.focus();
+      grammarEl.setSelectionRange(match.index, match.index + match[0].length);
+      grammarEl.scrollTop = Math.max(0, lineIdx * 19 - grammarEl.clientHeight / 3);
+      return;
+    }
+  }
+}
+
+function showInspection(loc: string, info: PositionInspection) {
+  inspectEmptyEl.hidden = true;
+  inspectContentEl.hidden = false;
+  inspectLocEl.textContent = loc;
+
+  const scopeTable = currentHighlighter.ir.scopes;
+  const scopeNames = info.scopes.map((id) => scopeTable[id]);
+  inspectScopesEl.innerHTML = "";
+  inspectScopesEl.title = scopeNames.join(" ");
+  for (let i = 0; i < scopeNames.length; i++) {
+    const span = document.createElement("span");
+    span.className = i == scopeNames.length - 1 ? "scope-item leaf" : "scope-item";
+    span.textContent = scopeNames[i];
+    inspectScopesEl.appendChild(span);
+  }
+
+  const contexts = currentHighlighter.ir.contexts;
+  const ctxIds = info.contexts;
+  inspectContextsEl.innerHTML = "";
+  let prevSyntaxId = -1;
+  for (let i = 0; i < ctxIds.length; i++) {
+    if (i > 0) {
+      const sep = document.createElement("span");
+      sep.className = "ctx-sep";
+      sep.textContent = "›";
+      inspectContextsEl.appendChild(sep);
+    }
+
+    const ctx = contexts[ctxIds[i]];
+    const parsed = parseContextName(ctx?.name);
+    const isLast = i == ctxIds.length - 1;
+    const showSyntax = parsed.syntaxShort != "" && (i == 0 || ctx.syntaxId != prevSyntaxId);
+    prevSyntaxId = ctx?.syntaxId ?? -1;
+
+    const el = document.createElement("button");
+    el.type = "button";
+    el.className = "ctx-item" + (isLast ? " active" : "") + (parsed.isAnon ? " anon" : "");
+    el.title = `${ctx?.name ?? "(anonymous)"}${parsed.isAnon ? "" : " — click to jump to grammar"}`;
+    if (showSyntax) {
+      const synSpan = document.createElement("span");
+      synSpan.className = "ctx-syntax";
+      synSpan.textContent = parsed.syntaxShort;
+      const hashSpan = document.createElement("span");
+      hashSpan.className = "ctx-hash";
+      hashSpan.textContent = "#";
+      el.appendChild(synSpan);
+      el.appendChild(hashSpan);
+    }
+    el.appendChild(document.createTextNode(parsed.ctxName));
+    el.addEventListener("click", () => jumpToGrammarContext(parsed.syntaxPath, parsed.ctxName));
+    inspectContextsEl.appendChild(el);
+  }
+}
+
+function inspectAt(lineIdx: number, col: number, force = false) {
+  const line = lastLinesWithNl[lineIdx];
+  if (line == null) return;
+  const key = `${lineIdx}:${col}`;
+  if (!force && key == lastInspectedKey) return;
+  lastInspectedKey = key;
+
+  const startState =
+    lineIdx == 0 ? currentHighlighter.createState() : lastLineResults[lineIdx - 1].endState;
+  const info = currentHighlighter.inspectPosition(line, col, startState);
+  showInspection(`${lineIdx + 1}:${col}`, info);
+}
+
+function inspectCaretScope(force = false) {
+  const pos = editorEl.selectionStart;
+  const before = editorEl.value.slice(0, pos);
+  const lineIdx = before.split("\n").length - 1;
+  const lastNl = before.lastIndexOf("\n");
+  const col = pos - (lastNl + 1);
+  inspectAt(lineIdx, col, force);
+}
+
+function handleTabKey(el: HTMLTextAreaElement, e: KeyboardEvent) {
+  if (e.key != "Tab") return;
+  e.preventDefault();
+  const indent = el == editorEl && presetEl.value == "go" ? "\t" : "  ";
+  if (!document.execCommand("insertText", false, indent)) {
+    const start = el.selectionStart;
+    const end = el.selectionEnd;
+    el.setRangeText(indent, start, end, "end");
+    el.dispatchEvent(new Event("input"));
+  }
+}
+
+editorEl.addEventListener("scroll", syncScroll);
+editorEl.addEventListener("input", () => {
+  renderAll();
+  inspectCaretScope(true);
+});
+editorEl.addEventListener("keyup", () => inspectCaretScope());
+editorEl.addEventListener("click", () => inspectCaretScope());
+editorEl.addEventListener("keydown", (e) => handleTabKey(editorEl, e));
+
+editorEl.addEventListener("mousemove", (e) => {
+  const elements = document.elementsFromPoint(e.clientX, e.clientY);
+  let target: HTMLElement | null = null;
+  for (let i = 0; i < elements.length; i++) {
+    const el = elements[i];
+    if (el instanceof HTMLElement && el.classList.contains("tok")) {
+      target = el;
+      break;
+    }
+  }
+  if (hoveredTok != target) {
+    hoveredTok?.classList.remove("hovered");
+    hoveredTok = target;
+    hoveredTok?.classList.add("hovered");
+  }
+  if (target != null) {
+    const lineIdx = Number(target.dataset.line);
+    const col = Number(target.dataset.col);
+    inspectAt(lineIdx, col);
+  }
+});
+
+editorEl.addEventListener("mouseleave", () => {
+  hoveredTok?.classList.remove("hovered");
+  hoveredTok = null;
+  lastInspectedKey = "";
+});
+
+grammarFileEl.addEventListener("change", () => {
+  currentGrammarFile = grammarFileEl.value;
+  grammarEl.value = currentFiles[currentGrammarFile] ?? "";
+  grammarEl.scrollTop = 0;
+  grammarEl.scrollLeft = 0;
+});
+
+grammarEl.addEventListener("keydown", (e) => handleTabKey(grammarEl, e));
+grammarEl.addEventListener("input", () => {
+  currentFiles[currentGrammarFile] = grammarEl.value;
+  window.clearTimeout(compileTimer);
+  compileTimer = window.setTimeout(() => {
+    if (compileCurrentGrammar()) {
+      renderAll();
+    }
+  }, 150);
 });
 
 presetEl.addEventListener("change", () => loadPreset(presetEl.value));
-editorEl.addEventListener("input", renderAll);
+resetEl.addEventListener("click", () => loadPreset(presetEl.value));
 symSearchEl.addEventListener("input", renderSymbols);
 
 loadPreset(presetEl.value);
