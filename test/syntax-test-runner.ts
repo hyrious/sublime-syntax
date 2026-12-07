@@ -77,35 +77,36 @@ export function runSyntaxTest(
       commentToken.length > 0 && trimmedStart.startsWith(commentToken);
 
     if (isCommentLine) {
-      const afterCommentIdx = lineText.indexOf(commentToken) + commentToken.length;
+      const commentStartCol = lineText.indexOf(commentToken);
+      const afterCommentIdx = commentStartCol + commentToken.length;
       const rest = lineText.slice(afterCommentIdx);
 
-      // `<- scope` assertion (starts at column 0)
+      // `<- scope` assertion (points to the start column of the comment token, per Sublime spec)
       const arrowMatch = /^\s*<-+\s+(.+)$/.exec(rest);
       if (arrowMatch) {
         const selector = arrowMatch[1].trim();
-        const actual = scopesAtColumn(lastTargetTokens, highlighter.ir.scopes, 0);
+        const actual = scopesAtColumn(lastTargetTokens, highlighter.ir.scopes, commentStartCol);
         if (stackMatchesSelector(actual, selector)) {
           passed++;
         } else {
           failures.push({
             assertionLine: i + 1,
             targetLine: lastTargetLine,
-            column: 0,
+            column: commentStartCol,
             expected: selector,
             actualScopes: actual,
-            message: `Line ${lastTargetLine}:0 expected "${selector}", got "${actual.join(" ")}"`,
+            message: `Line ${lastTargetLine}:${commentStartCol} expected "${selector}", got "${actual.join(" ")}"`,
           });
         }
         continue;
       }
 
-      // `   ^^^ scope` assertion
-      const caretMatch = /^(\s*)(\^+)(\s+(.+))?$/.exec(rest);
-      if (caretMatch && caretMatch[4]) {
+      // `   ^^^ scope` assertion (Sublime allows optional whitespace between `^` and selector)
+      const caretMatch = /^(\s*)(\^+)\s*(.+)$/.exec(rest);
+      if (caretMatch && caretMatch[3]) {
         const startCol = afterCommentIdx + caretMatch[1].length;
         const endCol = startCol + caretMatch[2].length;
-        const selector = caretMatch[4].trim();
+        const selector = caretMatch[3].trim();
 
         let allOk = true;
         for (let col = startCol; col < endCol; col++) {

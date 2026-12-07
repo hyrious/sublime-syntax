@@ -122,6 +122,10 @@ describe("Official SublimeHQ/Packages v2 regression", () => {
         resolve(jsDir, "Regular Expressions (JavaScript).sublime-syntax"),
         "utf8",
       ),
+      "Packages/XML/XML.sublime-syntax": readFileSync(
+        resolve(fixturesDir, "XML/XML.sublime-syntax"),
+        "utf8",
+      ),
     };
     const tsTest = readFileSync(resolve(jsDir, "syntax_test_typescript.ts"), "utf8");
 

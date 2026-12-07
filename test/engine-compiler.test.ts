@@ -262,6 +262,10 @@ describe("Multi-language AOT Engine Compiler", () => {
         resolve(fixturesDir, "JavaScript/Regular Expressions (JavaScript).sublime-syntax"),
         "utf8",
       ),
+      "Packages/XML/XML.sublime-syntax": readFileSync(
+        resolve(fixturesDir, "XML/XML.sublime-syntax"),
+        "utf8",
+      ),
     };
 
     const preferences: Record<string, string> = {
@@ -334,14 +338,15 @@ describe("Multi-language AOT Engine Compiler", () => {
 
       expect(jsonRes.failures).toEqual([]);
       expect(jsonRes.passed).toBe(135);
-      expect(goRes.passed).toBe(4350);
-      expect(tsRes.passed).toBe(1329);
+      expect(goRes.passed).toBe(4358);
+      expect(tsRes.failures).toEqual([]);
+      expect(tsRes.passed).toBe(1344);
 
       // Verify `all-flat` produces the exact same pass counts too.
       const allEngine = createEngine(optAll);
       expect(runSyntaxTest(allEngine.getHighlighter("test.json")!, jsonTest).passed).toBe(135);
-      expect(runSyntaxTest(allEngine.getHighlighter("test.go")!, goTest).passed).toBe(4350);
-      expect(runSyntaxTest(allEngine.getHighlighter("test.ts")!, tsTest).passed).toBe(1329);
+      expect(runSyntaxTest(allEngine.getHighlighter("test.go")!, goTest).passed).toBe(4358);
+      expect(runSyntaxTest(allEngine.getHighlighter("test.ts")!, tsTest).passed).toBe(1344);
     } finally {
       rmSync(tmpDir, { recursive: true, force: true });
     }

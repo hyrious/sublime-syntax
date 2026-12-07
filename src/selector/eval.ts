@@ -20,6 +20,12 @@ function atomPrefixScore(actual: string, expected: string): number {
   if (actual == expected) {
     return countSegments(expected) * 2 + 1;
   }
+  if (expected.charCodeAt(expected.length - 1) == 46 /* '.' */) {
+    if (actual.startsWith(expected) && actual.length > expected.length) {
+      return countSegments(expected.slice(0, -1)) * 2;
+    }
+    return 0;
+  }
   if (actual.startsWith(expected) && actual.charCodeAt(expected.length) == 46 /* '.' */) {
     return countSegments(expected) * 2;
   }

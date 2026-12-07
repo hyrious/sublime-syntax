@@ -840,13 +840,41 @@ export class RuntimeHighlighter implements Highlighter {
           pushScopes(state, events, end, enteredContexts[i].metaContentScope);
         }
       } else if (action.kind == "set") {
-        if (action.pop > 1) {
-          const popCount = Math.min(action.pop, Math.max(0, state.contextStack.length - 1));
-          for (let p = 0; p < popCount; p++) {
-            popFrameCompletely(state, events, start);
+        const requestedPop = Math.max(1, action.pop);
+        const popCount = Math.min(requestedPop, Math.max(0, state.contextStack.length - 1));
+        const poppedFrames: ContextFrame[] = [];
+        for (let p = 0; p < popCount; p++) {
+          poppedFrames.push(state.contextStack.pop()!);
+        }
+
+        const topPopped = poppedFrames[0];
+        const inheritedDynamicProtos =
+          popCount == 1 && topPopped != null
+            ? topPopped.dynamicPrototypes
+            : state.contextStack[state.contextStack.length - 1].dynamicPrototypes;
+        const inheritSuppressProto =
+          winnerFromPrototype || (topPopped?.suppressOwnPrototype ?? false);
+
+        // Pop meta_content_scope of popped frames at `start` (does not cover triggering match).
+        for (let p = 0; p < poppedFrames.length; p++) {
+          const f = poppedFrames[p];
+          if (f.metaContentScopeCount > 0) {
+            popScopes(state, events, start, f.metaContentScopeCount);
           }
-          const parentDynamicProtos =
-            state.contextStack[state.contextStack.length - 1].dynamicPrototypes;
+        }
+
+        let poppedHasClosingScopes = false;
+        for (let p = 0; p < poppedFrames.length; p++) {
+          const f = poppedFrames[p];
+          if (f.metaScopeCount > 0 || f.hasClearScopes || f.embedScopeCount > 0) {
+            poppedHasClosingScopes = true;
+            break;
+          }
+        }
+
+        if (!poppedHasClosingScopes) {
+          // Popped frame(s) have no meta_scope/clear_scopes to keep until `end`, so new
+          // targets' `clear_scopes` and `meta_scope` take effect immediately at `start`.
           const entered: CompiledContext[] = [];
           for (let i = 0; i < action.targets.length; i++) {
             if (state.contextStack.length >= MAX_STACK_DEPTH) break;
@@ -854,13 +882,16 @@ export class RuntimeHighlighter implements Highlighter {
             const isLast = i == action.targets.length - 1;
             const nextDynProtos =
               isLast && pattern.withPrototype != null
-                ? [...parentDynamicProtos, pattern.withPrototype]
-                : parentDynamicProtos.slice();
+                ? [...inheritedDynamicProtos, pattern.withPrototype]
+                : inheritedDynamicProtos.slice();
+            const suppressProto =
+              inheritSuppressProto &&
+              (topPopped == null || ctx.syntaxId == topPopped.syntaxId);
             if (ctx.clearScopes != null) {
               clearScopes(state, events, start, ctx.clearScopes);
             }
             pushScopes(state, events, start, ctx.metaScope);
-            state.contextStack.push(createFrame(ctx, nextDynProtos, false, 0));
+            state.contextStack.push(createFrame(ctx, nextDynProtos, suppressProto, 0));
             entered.push(ctx);
           }
           recordContexts(contextEvents, start, state);
@@ -869,17 +900,8 @@ export class RuntimeHighlighter implements Highlighter {
             pushScopes(state, events, end, entered[i].metaContentScope);
           }
         } else {
-          const oldFrame =
-            state.contextStack.length > 1 ? state.contextStack.pop()! : undefined;
-          const inheritedDynamicProtos =
-            oldFrame != null
-              ? oldFrame.dynamicPrototypes
-              : state.contextStack[state.contextStack.length - 1].dynamicPrototypes;
-
-          if (oldFrame != null && oldFrame.metaContentScopeCount > 0) {
-            popScopes(state, events, start, oldFrame.metaContentScopeCount);
-          }
-
+          // Popped frame(s) carry meta_scope/clear_scopes that cover the triggering match
+          // until `end`; apply new targets' frames after closing popped scopes at `end`.
           const combinedNewMetaScopes: ScopeId[] = [];
           for (let i = 0; i < action.targets.length; i++) {
             const ms = contexts[action.targets[i]].metaScope;
@@ -896,20 +918,19 @@ export class RuntimeHighlighter implements Highlighter {
             events.push({ offset: end, op: "pop", count: combinedNewMetaScopes.length });
           }
 
-          if (oldFrame != null) {
-            if (oldFrame.metaScopeCount > 0) {
-              popScopes(state, events, end, oldFrame.metaScopeCount);
+          for (let p = 0; p < poppedFrames.length; p++) {
+            const f = poppedFrames[p];
+            if (f.metaScopeCount > 0) {
+              popScopes(state, events, end, f.metaScopeCount);
             }
-            if (oldFrame.hasClearScopes) {
+            if (f.hasClearScopes) {
               restoreScopes(state, events, end);
             }
-            if (oldFrame.embedScopeCount > 0) {
-              popScopes(state, events, end, oldFrame.embedScopeCount);
+            if (f.embedScopeCount > 0) {
+              popScopes(state, events, end, f.embedScopeCount);
             }
           }
 
-          const inheritSuppressProto =
-            winnerFromPrototype || (oldFrame?.suppressOwnPrototype ?? false);
           for (let i = 0; i < action.targets.length; i++) {
             if (state.contextStack.length >= MAX_STACK_DEPTH) break;
             const ctx = contexts[action.targets[i]];
@@ -920,7 +941,7 @@ export class RuntimeHighlighter implements Highlighter {
                 : inheritedDynamicProtos.slice();
             const suppressProto =
               inheritSuppressProto &&
-              (oldFrame == null || ctx.syntaxId == oldFrame.syntaxId);
+              (topPopped == null || ctx.syntaxId == topPopped.syntaxId);
             if (ctx.clearScopes != null) {
               clearScopes(state, events, end, ctx.clearScopes);
             }
@@ -929,6 +950,14 @@ export class RuntimeHighlighter implements Highlighter {
             state.contextStack.push(createFrame(ctx, nextDynProtos, suppressProto, 0));
           }
           recordContexts(contextEvents, end, state);
+        }
+
+        while (
+          state.embedEscapes.length > 0 &&
+          state.embedEscapes[state.embedEscapes.length - 1].popToDepth >=
+            state.contextStack.length
+        ) {
+          state.embedEscapes.pop();
         }
       } else if (action.kind == "embed") {
         if (action.pop > 0) {
