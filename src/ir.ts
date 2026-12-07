@@ -23,6 +23,54 @@ export interface CompiledHighlighter {
   readonly prototypes: readonly number[];
   // Maps syntaxId to its top-level root scope IDs.
   readonly syntaxRootScopes: readonly (readonly ScopeId[])[];
+  // True when all `include` patterns have already been flattened at compile time.
+  readonly flattened?: boolean;
+}
+
+export type SelectorAstNode =
+  | { readonly kind: "path"; readonly atoms: readonly string[] }
+  | { readonly kind: "or" | "and" | "minus"; readonly left: SelectorAstNode; readonly right: SelectorAstNode }
+  | { readonly kind: "not"; readonly operand: SelectorAstNode };
+
+export interface CompiledSymbolTransformation {
+  readonly source: string;
+  readonly flags: string;
+  readonly replacement: string;
+}
+
+export interface CompiledSymbolRule {
+  readonly selectorRaw: string;
+  readonly selectorAst: SelectorAstNode;
+  readonly kind?: string;
+  readonly transformations?: readonly CompiledSymbolTransformation[];
+}
+
+export interface CompiledLanguage {
+  readonly id: string;
+  readonly name: string;
+  readonly scope: string;
+  readonly path: string;
+  readonly syntaxId: SyntaxId;
+  readonly rootContext: ContextId;
+  readonly rootScopes: readonly ScopeId[];
+  readonly fileExtensions: readonly string[];
+  // RegexId in `engine.regexes`, or -1 if no `first_line_match`.
+  readonly firstLineMatch: RegexId;
+  readonly hidden: boolean;
+}
+
+// Multi-language compiled engine IR sharing deduplicated scopes, contexts, and regexes.
+export interface CompiledEngine {
+  readonly formatVersion: 2;
+  readonly syntaxVersion: 2;
+  readonly scopes: readonly string[];
+  readonly contexts: readonly CompiledContext[];
+  readonly regexes: readonly CompiledRegex[];
+  readonly prototypes: readonly number[];
+  readonly syntaxRootScopes: readonly (readonly ScopeId[])[];
+  readonly languages: readonly CompiledLanguage[];
+  readonly symbolRules?: readonly CompiledSymbolRule[];
+  readonly flattened?: boolean;
 }
 
 export interface CompiledContext {

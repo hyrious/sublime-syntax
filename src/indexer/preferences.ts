@@ -1,4 +1,5 @@
-import { parseSelector } from "../selector/index.ts";
+import type { CompiledSymbolRule, CompiledSymbolTransformation } from "../ir.ts";
+import { parseSelector, parseSelectorAst } from "../selector/index.ts";
 import type { SymbolRule, SymbolTransformation } from "./index.ts";
 
 function unescapeXml(text: string): string {
@@ -10,9 +11,9 @@ function unescapeXml(text: string): string {
     .replace(/&amp;/g, "&");
 }
 
-// Parse Sublime/TextMate `symbolTransformation` syntax: `s/pattern/replacement/flags; ...`.
-export function parseSymbolTransformations(raw: string): SymbolTransformation[] {
-  const result: SymbolTransformation[] = [];
+// Parse Sublime/TextMate `symbolTransformation` into serializable regex specs.
+export function parseSymbolTransformationSpecs(raw: string): CompiledSymbolTransformation[] {
+  const result: CompiledSymbolTransformation[] = [];
   let i = 0;
   const len = raw.length;
 
@@ -61,7 +62,8 @@ export function parseSymbolTransformations(raw: string): SymbolTransformation[] 
     if (patternStr.length > 0) {
       const jsReplacement = replacementStr.replace(/\\([1-9])/g, "$$$1");
       result.push({
-        pattern: new RegExp(patternStr, flags),
+        source: patternStr,
+        flags,
         replacement: jsReplacement,
       });
     }
@@ -70,8 +72,16 @@ export function parseSymbolTransformations(raw: string): SymbolTransformation[] 
   return result;
 }
 
-// Lightweight parser for Sublime Text `.tmPreferences` XML plists.
-export function parseTmPreferences(xml: string, kind?: string): SymbolRule | null {
+// Parse Sublime/TextMate `symbolTransformation` syntax: `s/pattern/replacement/flags; ...`.
+export function parseSymbolTransformations(raw: string): SymbolTransformation[] {
+  return parseSymbolTransformationSpecs(raw).map((t) => ({
+    pattern: new RegExp(t.source, t.flags),
+    replacement: t.replacement,
+  }));
+}
+
+// Compile `.tmPreferences` XML into a serializable `CompiledSymbolRule` (AOT-friendly).
+export function compileTmPreferences(xml: string, kind?: string): CompiledSymbolRule | null {
   const getStringKey = (key: string): string | undefined => {
     const re = new RegExp(`<key>${key}<\\/key>\\s*<string>([\\s\\S]*?)<\\/string>`);
     const m = re.exec(xml);
@@ -100,13 +110,28 @@ export function parseTmPreferences(xml: string, kind?: string): SymbolRule | nul
 
   const transformRaw =
     getStringKey("symbolIndexTransformation") ?? getStringKey("symbolTransformation");
-  const parsedTransforms = transformRaw ? parseSymbolTransformations(transformRaw) : undefined;
+  const parsedTransforms = transformRaw ? parseSymbolTransformationSpecs(transformRaw) : undefined;
   const transformations =
     parsedTransforms != null && parsedTransforms.length > 0 ? parsedTransforms : undefined;
 
   return {
-    selector: parseSelector(scope),
+    selectorRaw: scope,
+    selectorAst: parseSelectorAst(scope),
     kind,
     transformations,
+  };
+}
+
+// Lightweight parser for Sublime Text `.tmPreferences` XML plists.
+export function parseTmPreferences(xml: string, kind?: string): SymbolRule | null {
+  const compiled = compileTmPreferences(xml, kind);
+  if (compiled == null) return null;
+  return {
+    selector: parseSelector(compiled.selectorRaw),
+    kind: compiled.kind,
+    transformations: compiled.transformations?.map((t) => ({
+      pattern: new RegExp(t.source, t.flags),
+      replacement: t.replacement,
+    })),
   };
 }

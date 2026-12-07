@@ -5,6 +5,9 @@ export interface RawSyntax {
   name?: string;
   scope: string;
   version: number;
+  fileExtensions: string[];
+  firstLineMatch?: string;
+  hidden: boolean;
   extends: string[];
   variables: Record<string, string>;
   contexts: Record<string, RawContextItem[]>;
@@ -86,11 +89,28 @@ export function loadRawSyntax(path: string, yamlSource: string): RawSyntax {
     }
   }
 
+  const fileExtensions: string[] = [];
+  if (Array.isArray(doc.file_extensions)) {
+    for (const ext of doc.file_extensions) {
+      if (ext !== undefined && ext !== null) {
+        fileExtensions.push(String(ext));
+      }
+    }
+  }
+
+  const firstLineMatch =
+    typeof doc.first_line_match === "string" && doc.first_line_match.length > 0
+      ? doc.first_line_match
+      : undefined;
+
   return {
     path,
     name: typeof doc.name === "string" ? doc.name : undefined,
     scope,
     version,
+    fileExtensions,
+    firstLineMatch,
+    hidden: Boolean(doc.hidden),
     extends: extendsList,
     variables,
     contexts,

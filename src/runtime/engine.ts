@@ -8,7 +8,7 @@ import type {
   ScopeEvent,
   ScopeId,
 } from "../ir.ts";
-import { RegexRunner, type RegexMatch } from "./regex.ts";
+import { RegexRunner, type RegexMatch, type RuntimeRegexEntry } from "./regex.ts";
 
 export interface EmbedEscape {
   readonly escapeRegex: RegexId;
@@ -441,21 +441,49 @@ function emitMatchScopes(
   }
 }
 
+export interface SharedRuntimeResources {
+  readonly runner: RegexRunner;
+  readonly flatOwnPatterns: readonly (readonly MatchPattern[])[];
+  readonly flatSyntaxPrototypes: readonly (readonly MatchPattern[] | null)[];
+}
+
+export function buildSharedRuntimeResources(
+  contexts: readonly CompiledContext[],
+  prototypes: readonly number[],
+  regexes: readonly RuntimeRegexEntry[],
+  flattened?: boolean,
+): SharedRuntimeResources {
+  const runner = new RegexRunner(regexes);
+  if (flattened) {
+    const flatOwnPatterns = contexts.map((ctx) => ctx.patterns as MatchPattern[]);
+    const flatSyntaxPrototypes = prototypes.map((protoId) =>
+      protoId != -1 ? (contexts[protoId].patterns as MatchPattern[]) : null,
+    );
+    return { runner, flatOwnPatterns, flatSyntaxPrototypes };
+  }
+
+  const irLike = { contexts, prototypes } as CompiledHighlighter;
+  const flatOwnPatterns = contexts.map((ctx) => flattenContextPatterns(irLike, ctx.id, false));
+  const flatSyntaxPrototypes = prototypes.map((protoId) =>
+    protoId != -1 ? flattenContextPatterns(irLike, protoId, false) : null,
+  );
+  return { runner, flatOwnPatterns, flatSyntaxPrototypes };
+}
+
 export class RuntimeHighlighter implements Highlighter {
   readonly ir: CompiledHighlighter;
   private readonly runner: RegexRunner;
-  private readonly flatOwnPatterns: readonly MatchPattern[][];
-  private readonly flatSyntaxPrototypes: readonly (MatchPattern[] | null)[];
+  private readonly flatOwnPatterns: readonly (readonly MatchPattern[])[];
+  private readonly flatSyntaxPrototypes: readonly (readonly MatchPattern[] | null)[];
 
-  constructor(ir: CompiledHighlighter) {
+  constructor(ir: CompiledHighlighter, shared?: SharedRuntimeResources) {
     this.ir = ir;
-    this.runner = new RegexRunner(ir.regexes);
-    this.flatOwnPatterns = ir.contexts.map((ctx) =>
-      flattenContextPatterns(ir, ctx.id, false),
-    );
-    this.flatSyntaxPrototypes = ir.prototypes.map((protoId) =>
-      protoId != -1 ? flattenContextPatterns(ir, protoId, false) : null,
-    );
+    const res =
+      shared ??
+      buildSharedRuntimeResources(ir.contexts, ir.prototypes, ir.regexes, ir.flattened);
+    this.runner = res.runner;
+    this.flatOwnPatterns = res.flatOwnPatterns;
+    this.flatSyntaxPrototypes = res.flatSyntaxPrototypes;
   }
 
   createState(): ParserState {

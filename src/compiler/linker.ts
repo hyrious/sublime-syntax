@@ -2,19 +2,55 @@ import type {
   CompiledAction,
   CompiledCapture,
   CompiledContext,
+  CompiledEngine,
   CompiledHighlighter,
+  CompiledLanguage,
   CompiledPattern,
+  CompiledSymbolRule,
   ContextId,
   ScopeId,
   SyntaxId,
 } from "../ir.ts";
+import {
+  compileTmPreferences,
+  parseSymbolTransformationSpecs,
+} from "../indexer/preferences.ts";
+import { parseSelectorAst } from "../selector/index.ts";
 import {
   loadRawSyntax,
   type RawContextItem,
   type RawContextTarget,
   type RawSyntax,
 } from "./loader.ts";
+import { optimizeEngine, type OptimizeEngineOptions } from "./optimize.ts";
 import { RegexPool, type RegexTranspileOptions } from "./regex.ts";
+
+export interface SymbolRuleInput {
+  readonly selector: string;
+  readonly kind?: string;
+  readonly transformation?: string;
+}
+
+export interface CompileEngineOptions extends RegexTranspileOptions {
+  // Map of syntax path to raw `.sublime-syntax` YAML source.
+  readonly files: Record<string, string>;
+  // Explicit entry syntax paths to expose as languages.
+  // Defaults to all non-hidden syntaxes in `files` that define a `main` context.
+  readonly entries?: readonly string[];
+  // Include syntaxes with `hidden: true` when `entries` is omitted (default: false).
+  readonly includeHidden?: boolean;
+  // Map of `.tmPreferences` file path to raw XML source.
+  readonly preferences?: Record<string, string>;
+  // Additional explicit symbol rules to precompile into the engine.
+  readonly symbolRules?: readonly SymbolRuleInput[];
+  // Accept `version: 1` syntaxes and execute them with v2 semantics.
+  readonly allowVersion1AsV2?: boolean;
+  // Skip patterns referencing an external `scope:...` not present in `files` (default: true).
+  readonly ignoreMissingScopeRefs?: boolean;
+  // Run compile-time optimization pass (include flattening + dead context/regex elimination).
+  // Pass `false` to disable, or an options object to customize. Default: `{ flattenIncludes: "smart" }`.
+  readonly optimize?: boolean | OptimizeEngineOptions;
+}
 
 export interface CompileSyntaxOptions extends RegexTranspileOptions {
   // Entry syntax path, e.g. `Packages/Go/Go.sublime-syntax`.
@@ -29,8 +65,12 @@ export interface CompileSyntaxOptions extends RegexTranspileOptions {
 
 interface ResolvedSyntax {
   readonly path: string;
+  readonly name: string | undefined;
   readonly scope: string;
   readonly version: number;
+  readonly fileExtensions: readonly string[];
+  readonly firstLineMatch: string | undefined;
+  readonly hidden: boolean;
   readonly variables: Record<string, string>;
   readonly contexts: Record<string, RawContextItem[]>;
 }
@@ -120,15 +160,30 @@ function expandVariables(
   });
 }
 
-// Compile `.sublime-syntax` (v2) YAML sources into a compact IR highlighter.
-export function compileSyntax(options: CompileSyntaxOptions): CompiledHighlighter {
+function deriveLanguageName(raw: RawSyntax): string {
+  if (raw.name && raw.name.trim().length > 0) return raw.name.trim();
+  const base = raw.path.split("/").pop() ?? raw.path;
+  return base.replace(/\.sublime-syntax$/i, "");
+}
+
+function slugifyLanguageId(name: string): string {
+  return name
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-|-$/g, "");
+}
+
+// Compile any number of `.sublime-syntax` (v2) YAML sources and optional `.tmPreferences`
+// symbol rules into a unified multi-language `CompiledEngine` IR with shared deduplicated
+// scopes, contexts, and regexes.
+export function compileEngine(options: CompileEngineOptions): CompiledEngine {
   const rawSyntaxes = new Map<string, RawSyntax>();
   for (const [path, yamlSource] of Object.entries(options.files)) {
     rawSyntaxes.set(path, loadRawSyntax(path, yamlSource));
   }
 
-  if (!rawSyntaxes.has(options.entry)) {
-    throw new Error(`Entry syntax "${options.entry}" not found in files`);
+  if (rawSyntaxes.size == 0) {
+    throw new Error("compileEngine requires at least one syntax file in `files`");
   }
 
   const resolvedCache = new Map<string, ResolvedSyntax>();
@@ -160,7 +215,7 @@ export function compileSyntax(options: CompileSyntaxOptions): CompiledHighlighte
 
     if (raw.version != 2 && !options.allowVersion1AsV2) {
       throw new Error(
-        `Syntax "${path}" uses version ${raw.version}; POC targets version 2 (pass allowVersion1AsV2: true to force v2 semantics)`,
+        `Syntax "${path}" uses version ${raw.version}; compiler targets version 2 (pass allowVersion1AsV2: true to force v2 semantics)`,
       );
     }
 
@@ -168,6 +223,8 @@ export function compileSyntax(options: CompileSyntaxOptions): CompiledHighlighte
 
     let variables: Record<string, string> = {};
     const contexts: Record<string, RawContextItem[]> = {};
+    let inheritedExtensions: string[] = [];
+    let inheritedFirstLine: string | undefined = undefined;
 
     for (const parentRef of raw.extends) {
       const parentPath = resolveSyntaxPath(path, parentRef);
@@ -175,6 +232,12 @@ export function compileSyntax(options: CompileSyntaxOptions): CompiledHighlighte
       variables = { ...variables, ...parent.variables };
       for (const [ctxName, items] of Object.entries(parent.contexts)) {
         contexts[ctxName] = items;
+      }
+      if (parent.fileExtensions.length > 0) {
+        inheritedExtensions = [...parent.fileExtensions];
+      }
+      if (parent.firstLineMatch != null) {
+        inheritedFirstLine = parent.firstLineMatch;
       }
     }
 
@@ -192,8 +255,12 @@ export function compileSyntax(options: CompileSyntaxOptions): CompiledHighlighte
 
     const resolved: ResolvedSyntax = {
       path,
+      name: raw.name,
       scope: raw.scope,
       version: raw.version,
+      fileExtensions: raw.fileExtensions.length > 0 ? raw.fileExtensions : inheritedExtensions,
+      firstLineMatch: raw.firstLineMatch ?? inheritedFirstLine,
+      hidden: raw.hidden,
       variables,
       contexts,
     };
@@ -201,10 +268,12 @@ export function compileSyntax(options: CompileSyntaxOptions): CompiledHighlighte
     return resolved;
   }
 
-  // Build scope-to-syntax path index from raw top-level scopes.
+  // Build scope-to-syntax path index; prefer non-hidden syntaxes when multiple share a scope.
   const scopeToPath = new Map<string, string>();
   for (const [path, raw] of rawSyntaxes) {
-    if (raw.scope && !scopeToPath.has(raw.scope)) {
+    if (!raw.scope) continue;
+    const existing = scopeToPath.get(raw.scope);
+    if (existing == null || (rawSyntaxes.get(existing)?.hidden && !raw.hidden)) {
       scopeToPath.set(raw.scope, path);
     }
   }
@@ -583,19 +652,149 @@ export function compileSyntax(options: CompileSyntaxOptions): CompiledHighlighte
     ctx.patterns = patterns;
   }
 
-  const { syntaxId: rootSyntaxId } = ensureSyntaxId(options.entry);
-  const rootContext = compileNamedContext(options.entry, "main");
-  const rootScopes = syntaxRootScopes[rootSyntaxId] ?? [];
+  // Determine entry syntaxes to expose in the compiled engine.
+  let entryPaths: string[];
+  if (options.entries != null && options.entries.length > 0) {
+    entryPaths = [];
+    for (const entry of options.entries) {
+      if (!rawSyntaxes.has(entry)) {
+        throw new Error(`Entry syntax "${entry}" not found in files`);
+      }
+      entryPaths.push(entry);
+    }
+  } else {
+    const includeHidden = options.includeHidden ?? false;
+    entryPaths = [];
+    for (const [path, raw] of rawSyntaxes) {
+      if (!includeHidden && raw.hidden) continue;
+      const resolved = resolveSyntax(path);
+      if ("main" in resolved.contexts) {
+        entryPaths.push(path);
+      }
+    }
+    // Fallback: if all provided syntaxes were hidden, include any with `main`.
+    if (entryPaths.length == 0) {
+      for (const path of rawSyntaxes.keys()) {
+        const resolved = resolveSyntax(path);
+        if ("main" in resolved.contexts) {
+          entryPaths.push(path);
+        }
+      }
+    }
+  }
 
-  return {
-    formatVersion: 1,
+  const usedIds = new Set<string>();
+  const languages: CompiledLanguage[] = [];
+
+  for (const entryPath of entryPaths) {
+    const { syntaxId, resolved } = ensureSyntaxId(entryPath);
+    const rootContext = compileNamedContext(entryPath, "main");
+    const rootScopes = syntaxRootScopes[syntaxId] ?? [];
+    const raw = rawSyntaxes.get(entryPath)!;
+    const name = deriveLanguageName(raw);
+    let id = slugifyLanguageId(name) || slugifyLanguageId(resolved.scope) || `lang-${syntaxId}`;
+    if (usedIds.has(id)) {
+      let suffix = 2;
+      while (usedIds.has(`${id}-${suffix}`)) suffix++;
+      id = `${id}-${suffix}`;
+    }
+    usedIds.add(id);
+
+    let firstLineMatch = -1;
+    if (resolved.firstLineMatch != null) {
+      try {
+        firstLineMatch = regexPool.compile(
+          resolved.firstLineMatch,
+          `${entryPath}#first_line_match`,
+        );
+      } catch {
+        firstLineMatch = -1;
+      }
+    }
+
+    languages.push({
+      id,
+      name,
+      scope: resolved.scope,
+      path: entryPath,
+      syntaxId,
+      rootContext,
+      rootScopes,
+      fileExtensions: resolved.fileExtensions.map((ext) =>
+        ext.startsWith(".") ? ext.slice(1).toLowerCase() : ext.toLowerCase(),
+      ),
+      firstLineMatch,
+      hidden: resolved.hidden,
+    });
+  }
+
+  // Precompile `.tmPreferences` and explicit symbol rules.
+  const compiledRules: CompiledSymbolRule[] = [];
+  if (options.preferences != null) {
+    for (const [prefPath, xml] of Object.entries(options.preferences)) {
+      const base = prefPath.split("/").pop()?.replace(/\.tmPreferences$/i, "");
+      const rule = compileTmPreferences(xml, base);
+      if (rule != null) {
+        compiledRules.push(rule);
+      }
+    }
+  }
+  if (options.symbolRules != null) {
+    for (const input of options.symbolRules) {
+      const transforms = input.transformation
+        ? parseSymbolTransformationSpecs(input.transformation)
+        : undefined;
+      compiledRules.push({
+        selectorRaw: input.selector.trim(),
+        selectorAst: parseSelectorAst(input.selector),
+        kind: input.kind,
+        transformations: transforms != null && transforms.length > 0 ? transforms : undefined,
+      });
+    }
+  }
+
+  const rawEngine: CompiledEngine = {
+    formatVersion: 2,
     syntaxVersion: 2,
-    rootContext,
-    rootScopes,
     scopes,
     contexts,
     regexes: regexPool.regexes,
     prototypes,
     syntaxRootScopes,
+    languages,
+    symbolRules: compiledRules.length > 0 ? compiledRules : undefined,
+    flattened: false,
+  };
+
+  if (options.optimize === false) {
+    return rawEngine;
+  }
+
+  return optimizeEngine(rawEngine, typeof options.optimize === "object" ? options.optimize : undefined);
+}
+
+// Compile a single entry `.sublime-syntax` (v2) into a `CompiledHighlighter` IR.
+export function compileSyntax(options: CompileSyntaxOptions): CompiledHighlighter {
+  const engine = compileEngine({
+    files: options.files,
+    entries: [options.entry],
+    allowVersion1AsV2: options.allowVersion1AsV2,
+    ignoreMissingScopeRefs: options.ignoreMissingScopeRefs,
+    target: options.target,
+    accuracy: options.accuracy,
+    optimize: false,
+  });
+  const lang = engine.languages[0];
+  return {
+    formatVersion: 1,
+    syntaxVersion: 2,
+    rootContext: lang.rootContext,
+    rootScopes: lang.rootScopes,
+    scopes: engine.scopes,
+    contexts: engine.contexts,
+    regexes: engine.regexes,
+    prototypes: engine.prototypes,
+    syntaxRootScopes: engine.syntaxRootScopes,
+    flattened: engine.flattened,
   };
 }

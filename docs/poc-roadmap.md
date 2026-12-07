@@ -24,7 +24,7 @@
 | 符号索引器（`.tmPreferences` 规则 + 倒排索引） | 纳入 | 已完成 | 支持 `symbolTransformation` 与吞吐量压测 |
 | `branch` / `fail` 跨行回溯 | 纳入 | 已完成 | 支持 128 行窗口跨行事务回放（`highlightDocument` / `tokenizeDocument`） |
 | 动态反向引用（`\1` heredoc） | 暂跳过 | 未计划 | 编译期明确报错/诊断 |
-| 独立 ESM 代码生成 | 延后 | 未计划 | POC 阶段只输出内存 IR |
+| 独立 ESM 代码生成与多语言 AOT 编译器 | 纳入 | 已完成 | `compileEngine` + `optimizeEngine` + `emitEngineModule` + CLI + 零依赖 `@hyrious/sublime-syntax/runtime` |
 | `.tmLanguage` 兼容 | 不做 | — | — |
 
 ## 3. 里程碑追踪

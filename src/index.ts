@@ -1,35 +1,67 @@
 export * from "./ir.ts";
-export { compileSyntax, type CompileSyntaxOptions } from "./compiler/linker.ts";
 export {
+  compileEngine,
+  compileSyntax,
+  emitEngineModule,
   loadRawSyntax,
+  optimizeEngine,
+  RegexPool,
+  type CompileEngineOptions,
+  type CompileSyntaxOptions,
+  type EmittedEngine,
+  type EmitEngineOptions,
+  type EngineFeature,
+  type OptimizeEngineOptions,
   type RawContextItem,
   type RawContextRef,
   type RawContextTarget,
   type RawSyntax,
-} from "./compiler/loader.ts";
-export { RegexPool, type RegexTranspileOptions } from "./compiler/regex.ts";
+  type RegexTranspileOptions,
+  type SymbolRuleInput,
+} from "./compiler/index.ts";
 export {
   applyScopeEvents,
+  buildSharedRuntimeResources,
+  createEngine,
   createHighlighter,
+  RegexRunner,
   RuntimeHighlighter,
   type BranchPoint,
   type ContextFrame,
   type DocumentHighlightResult,
   type EmbedEscape,
+  type EngineExtractOptions,
+  type EngineSymbolIndex,
   type Highlighter,
   type HighlightLineResult,
+  type LanguageQuery,
   type LineHighlightEntry,
+  type PackedAction,
+  type PackedCapture,
+  type PackedContext,
+  type PackedEngineData,
+  type PackedLanguage,
+  type PackedPattern,
+  type PackedSelectorAst,
+  type PackedSymbolRule,
+  type PackedTransformation,
   type ParserState,
   type PositionInspection,
+  type RegexMatch,
   type ResumeContext,
   type RewindRequest,
+  type RuntimeRegexEntry,
+  type SharedRuntimeResources,
+  type SyntaxEngine,
   type Token,
   type TokenizeLineResult,
-} from "./runtime/engine.ts";
-export { RegexRunner, type RegexMatch } from "./runtime/regex.ts";
+} from "./runtime/index.ts";
 export {
   CompiledScopeSelector,
+  createSelectorFromAst,
+  evalSelectorScore,
   parseSelector,
+  parseSelectorAst,
   type ScopeSelector,
 } from "./selector/index.ts";
 export {
@@ -46,3 +78,7 @@ export {
   type SymbolRule,
   type SymbolTransformation,
 } from "./indexer/index.ts";
+export {
+  compileTmPreferences,
+  parseSymbolTransformationSpecs,
+} from "./indexer/preferences.ts";

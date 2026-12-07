@@ -2,30 +2,12 @@
 // Supports descendant paths, `,` / `|` (union), `&` (intersection), `-` (exclusion),
 // and parentheses `(...)`. Shared by both symbol indexing and theme styling.
 
-export interface ScopeSelector {
-  readonly raw: string;
-  matches(scopeStack: readonly string[]): boolean;
-  // Returns 0 if no match, otherwise a positive specificity score.
-  score(scopeStack: readonly string[]): number;
-}
+import type { SelectorAstNode } from "../ir.ts";
+import { createSelectorFromAst, evalSelectorScore, type ScopeSelector } from "./eval.ts";
 
-interface PathNode {
-  readonly kind: "path";
-  readonly atoms: readonly string[];
-}
+export { createSelectorFromAst, evalSelectorScore, type ScopeSelector } from "./eval.ts";
 
-interface BinaryNode {
-  readonly kind: "or" | "and" | "minus";
-  readonly left: AstNode;
-  readonly right: AstNode;
-}
-
-interface NotNode {
-  readonly kind: "not";
-  readonly operand: AstNode;
-}
-
-type AstNode = PathNode | BinaryNode | NotNode;
+type AstNode = SelectorAstNode;
 
 type TokenKind = "atom" | "," | "|" | "&" | "-" | "(" | ")" | "eof";
 
@@ -150,70 +132,13 @@ function parseAst(input: string): AstNode {
   return ast;
 }
 
-function countSegments(scope: string): number {
-  let count = 1;
-  for (let i = 0; i < scope.length; i++) {
-    if (scope.charCodeAt(i) == 46 /* '.' */) count++;
-  }
-  return count;
-}
-
-function atomPrefixScore(actual: string, expected: string): number {
-  if (expected == "*") return 1;
-  if (actual == expected) {
-    return countSegments(expected) * 2 + 1;
-  }
-  if (actual.startsWith(expected) && actual.charCodeAt(expected.length) == 46 /* '.' */) {
-    return countSegments(expected) * 2;
-  }
-  return 0;
-}
-
-function scorePath(atoms: readonly string[], stack: readonly string[]): number {
-  let stackIdx = stack.length - 1;
-  let atomIdx = atoms.length - 1;
-  let totalScore = 0;
-
-  while (atomIdx >= 0 && stackIdx >= 0) {
-    const segScore = atomPrefixScore(stack[stackIdx], atoms[atomIdx]);
-    if (segScore > 0) {
-      totalScore += segScore * (stackIdx + 1) * (atomIdx == atoms.length - 1 ? 100 : 1);
-      atomIdx--;
-    }
-    stackIdx--;
-  }
-
-  return atomIdx < 0 ? totalScore : 0;
-}
-
-function evalScore(node: AstNode, stack: readonly string[]): number {
-  switch (node.kind) {
-    case "path":
-      return scorePath(node.atoms, stack);
-    case "or": {
-      const l = evalScore(node.left, stack);
-      const r = evalScore(node.right, stack);
-      return l >= r ? l : r;
-    }
-    case "and": {
-      const l = evalScore(node.left, stack);
-      if (l == 0) return 0;
-      const r = evalScore(node.right, stack);
-      return r == 0 ? 0 : l + r;
-    }
-    case "minus": {
-      const l = evalScore(node.left, stack);
-      if (l == 0) return 0;
-      return evalScore(node.right, stack) > 0 ? 0 : l;
-    }
-    case "not":
-      return evalScore(node.operand, stack) > 0 ? 0 : 1;
-  }
+export function parseSelectorAst(selector: string): SelectorAstNode {
+  return parseAst(selector.trim());
 }
 
 export class CompiledScopeSelector implements ScopeSelector {
   readonly raw: string;
-  private readonly ast: AstNode;
+  readonly ast: SelectorAstNode;
 
   constructor(selector: string) {
     this.raw = selector.trim();
@@ -221,11 +146,11 @@ export class CompiledScopeSelector implements ScopeSelector {
   }
 
   score(scopeStack: readonly string[]): number {
-    return evalScore(this.ast, scopeStack);
+    return evalSelectorScore(this.ast, scopeStack);
   }
 
   matches(scopeStack: readonly string[]): boolean {
-    return evalScore(this.ast, scopeStack) > 0;
+    return evalSelectorScore(this.ast, scopeStack) > 0;
   }
 }
 

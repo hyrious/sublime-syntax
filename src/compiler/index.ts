@@ -1,0 +1,22 @@
+export {
+  emitEngineModule,
+  type EmittedEngine,
+  type EmitEngineOptions,
+  type EngineFeature,
+} from "./codegen.ts";
+export {
+  compileEngine,
+  compileSyntax,
+  type CompileEngineOptions,
+  type CompileSyntaxOptions,
+  type SymbolRuleInput,
+} from "./linker.ts";
+export {
+  loadRawSyntax,
+  type RawContextItem,
+  type RawContextRef,
+  type RawContextTarget,
+  type RawSyntax,
+} from "./loader.ts";
+export { optimizeEngine, type OptimizeEngineOptions } from "./optimize.ts";
+export { RegexPool, type RegexTranspileOptions } from "./regex.ts";

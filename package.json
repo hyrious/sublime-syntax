@@ -12,12 +12,22 @@
   ],
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
+  "exports": {
+    ".": "./src/index.ts",
+    "./runtime": "./src/runtime/index.ts",
+    "./compiler": "./src/compiler/index.ts"
+  },
+  "bin": {
+    "sublime-syntax": "./bin/cli.ts"
+  },
   "files": [
-    "dist"
+    "dist",
+    "bin"
   ],
   "scripts": {
     "dev": "vite",
     "build": "vite build",
+    "compile": "node bin/cli.ts",
     "index": "node scripts/index-workspace.ts",
     "test": "vitest run",
     "typecheck": "tsc --noEmit"
