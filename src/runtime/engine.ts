@@ -16,6 +16,7 @@ export interface EmbedEscape {
   // Stack depth to pop back to when this escape triggers.
   readonly popToDepth: number;
   readonly embedScopeCount: number;
+  readonly backrefs: readonly (string | undefined)[] | undefined;
 }
 
 export interface ContextFrame {
@@ -27,6 +28,7 @@ export interface ContextFrame {
   readonly metaContentScopeCount: number;
   readonly hasClearScopes: boolean;
   readonly embedScopeCount: number;
+  readonly backrefs: readonly (string | undefined)[] | undefined;
 }
 
 export interface BranchPoint {
@@ -42,6 +44,7 @@ export interface BranchPoint {
   readonly pattern: MatchPattern;
   readonly match: RegexMatch;
   readonly stackDepth: number;
+  readonly backrefs: readonly (string | undefined)[] | undefined;
 }
 
 export interface RewindRequest {
@@ -49,6 +52,7 @@ export interface RewindRequest {
   readonly cursor: number;
   readonly state: ParserState;
   readonly prefixEvents: ScopeEvent[];
+  readonly skipPattern: MatchPattern | undefined;
 }
 
 export interface ParserState {
@@ -63,6 +67,7 @@ export interface ParserState {
 export interface ResumeContext {
   readonly cursor: number;
   readonly prefixEvents: ScopeEvent[];
+  readonly skipPattern: MatchPattern | undefined;
 }
 
 export interface HighlightLineResult {
@@ -147,6 +152,7 @@ function cloneState(state: ParserState): ParserState {
       metaContentScopeCount: f.metaContentScopeCount,
       hasClearScopes: f.hasClearScopes,
       embedScopeCount: f.embedScopeCount,
+      backrefs: f.backrefs,
     })),
     scopeStack: state.scopeStack.slice(),
     clearStack: state.clearStack.map((s) => s.slice()),
@@ -201,9 +207,13 @@ function emitCaptures(
   if (captures.length == 1) {
     const cap = captures[0];
     const region = match.indices[cap.group];
-    if (region != null && region[1] > region[0]) {
-      events.push({ offset: region[0], op: "push", scopes: cap.scopes });
-      events.push({ offset: region[1], op: "pop", count: cap.scopes.length });
+    if (region != null) {
+      const start = region[0] < match.start ? match.start : region[0];
+      const end = region[1] > match.end ? match.end : region[1];
+      if (end > start) {
+        events.push({ offset: start, op: "push", scopes: cap.scopes });
+        events.push({ offset: end, op: "pop", count: cap.scopes.length });
+      }
     }
     return;
   }
@@ -213,8 +223,8 @@ function emitCaptures(
     const cap = captures[i];
     const region = match.indices[cap.group];
     if (region == null) continue;
-    const start = region[0];
-    const end = region[1];
+    const start = region[0] < match.start ? match.start : region[0];
+    const end = region[1] > match.end ? match.end : region[1];
     if (end > start) {
       spans.push({ start, end, group: cap.group, scopes: cap.scopes });
     }
@@ -336,11 +346,25 @@ function recordContexts(
   contextEvents.push({ offset, contexts: snapshotContexts(state) });
 }
 
+function extractCaptureStrings(
+  line: string,
+  match: RegexMatch,
+): readonly (string | undefined)[] | undefined {
+  if (match.indices.length <= 1) return undefined;
+  const caps: (string | undefined)[] = new Array(match.indices.length);
+  for (let i = 0; i < match.indices.length; i++) {
+    const pair = match.indices[i];
+    caps[i] = pair != null ? line.slice(pair[0], pair[1]) : undefined;
+  }
+  return caps;
+}
+
 function createFrame(
   ctx: CompiledContext,
   dynamicPrototypes: ContextId[],
   suppressOwnPrototype: boolean,
   embedScopeCount: number,
+  backrefs: readonly (string | undefined)[] | undefined,
 ): ContextFrame {
   return {
     syntaxId: ctx.syntaxId,
@@ -351,6 +375,7 @@ function createFrame(
     metaContentScopeCount: ctx.metaContentScope.length,
     hasClearScopes: ctx.clearScopes != null,
     embedScopeCount,
+    backrefs,
   };
 }
 
@@ -448,6 +473,24 @@ export interface SharedRuntimeResources {
   readonly runner: RegexRunner;
   readonly flatOwnPatterns: readonly (readonly MatchPattern[])[];
   readonly flatSyntaxPrototypes: readonly (readonly MatchPattern[] | null)[];
+  readonly contextNeedsBackrefs: Uint8Array;
+}
+
+function computeContextBackrefMask(
+  flatOwnPatterns: readonly (readonly MatchPattern[])[],
+  runner: RegexRunner,
+): Uint8Array {
+  const mask = new Uint8Array(flatOwnPatterns.length);
+  for (let c = 0; c < flatOwnPatterns.length; c++) {
+    const pats = flatOwnPatterns[c];
+    for (let i = 0; i < pats.length; i++) {
+      if (runner.isBackrefRegex(pats[i].regex)) {
+        mask[c] = 1;
+        break;
+      }
+    }
+  }
+  return mask;
 }
 
 export function buildSharedRuntimeResources(
@@ -462,7 +505,8 @@ export function buildSharedRuntimeResources(
     const flatSyntaxPrototypes = prototypes.map((protoId) =>
       protoId != -1 ? (contexts[protoId].patterns as MatchPattern[]) : null,
     );
-    return { runner, flatOwnPatterns, flatSyntaxPrototypes };
+    const contextNeedsBackrefs = computeContextBackrefMask(flatOwnPatterns, runner);
+    return { runner, flatOwnPatterns, flatSyntaxPrototypes, contextNeedsBackrefs };
   }
 
   const irLike = { contexts, prototypes } as CompiledHighlighter;
@@ -470,7 +514,8 @@ export function buildSharedRuntimeResources(
   const flatSyntaxPrototypes = prototypes.map((protoId) =>
     protoId != -1 ? flattenContextPatterns(irLike, protoId, false) : null,
   );
-  return { runner, flatOwnPatterns, flatSyntaxPrototypes };
+  const contextNeedsBackrefs = computeContextBackrefMask(flatOwnPatterns, runner);
+  return { runner, flatOwnPatterns, flatSyntaxPrototypes, contextNeedsBackrefs };
 }
 
 export class RuntimeHighlighter implements Highlighter {
@@ -478,6 +523,7 @@ export class RuntimeHighlighter implements Highlighter {
   private readonly runner: RegexRunner;
   private readonly flatOwnPatterns: readonly (readonly MatchPattern[])[];
   private readonly flatSyntaxPrototypes: readonly (readonly MatchPattern[] | null)[];
+  private readonly contextNeedsBackrefs: Uint8Array;
 
   constructor(ir: CompiledHighlighter, shared?: SharedRuntimeResources) {
     this.ir = ir;
@@ -487,6 +533,19 @@ export class RuntimeHighlighter implements Highlighter {
     this.runner = res.runner;
     this.flatOwnPatterns = res.flatOwnPatterns;
     this.flatSyntaxPrototypes = res.flatSyntaxPrototypes;
+    this.contextNeedsBackrefs = res.contextNeedsBackrefs;
+  }
+
+  private anyContextNeedsBackrefs(
+    targets: readonly ContextId[],
+    withPrototype: ContextId | undefined,
+  ): boolean {
+    const mask = this.contextNeedsBackrefs;
+    if (withPrototype != null && mask[withPrototype] == 1) return true;
+    for (let i = 0; i < targets.length; i++) {
+      if (mask[targets[i]] == 1) return true;
+    }
+    return false;
   }
 
   createState(): ParserState {
@@ -511,7 +570,7 @@ export class RuntimeHighlighter implements Highlighter {
     }
 
     return {
-      contextStack: [createFrame(rootCtx, [], false, 0)],
+      contextStack: [createFrame(rootCtx, [], false, 0, undefined)],
       scopeStack,
       clearStack,
       embedEscapes: [],
@@ -567,6 +626,7 @@ export class RuntimeHighlighter implements Highlighter {
         pendingResume = {
           cursor: res.rewind.cursor,
           prefixEvents: res.rewind.prefixEvents,
+          skipPattern: res.rewind.skipPattern,
         };
         continue;
       }
@@ -641,15 +701,25 @@ export class RuntimeHighlighter implements Highlighter {
     let zeroWidthSteps = 0;
     let zeroWidthPushDepth = -1;
     let zeroWidthPushCursor = -1;
+    let skippedAtCursor = -1;
+    let skippedPatterns: MatchPattern[] | null = null;
+    if (resume?.skipPattern != null) {
+      skippedAtCursor = cursor;
+      skippedPatterns = [resume.skipPattern];
+    }
 
     while (cursor <= line.length) {
+      if (skippedPatterns != null && cursor != skippedAtCursor) {
+        skippedPatterns = null;
+        skippedAtCursor = -1;
+      }
       // 1. Check active embed escapes; earliest start wins.
       let earliestEscape: EmbedEscape | null = null;
       let earliestEscapeMatch: RegexMatch | null = null;
       const escapes = state.embedEscapes;
       for (let i = 0; i < escapes.length; i++) {
         const esc = escapes[i];
-        const m = runner.search(esc.escapeRegex, line, cursor, true);
+        const m = runner.search(esc.escapeRegex, line, cursor, true, esc.backrefs);
         if (m != null && (earliestEscapeMatch == null || m.start < earliestEscapeMatch.start)) {
           earliestEscape = esc;
           earliestEscapeMatch = m;
@@ -674,12 +744,14 @@ export class RuntimeHighlighter implements Highlighter {
       let deferredPopDynIdx = -1;
       let hitCursor = false;
 
+      const frameBackrefs = topFrame.backrefs;
       const dynProtos = topFrame.dynamicPrototypes;
       for (let d = 0; d < dynProtos.length && !hitCursor; d++) {
         const pats = this.flatOwnPatterns[dynProtos[d]];
         for (let i = 0; i < pats.length; i++) {
           const pat = pats[i];
-          const m = runner.search(pat.regex, searchTarget, cursor, isFullLine);
+          if (skippedPatterns != null && skippedPatterns.includes(pat)) continue;
+          const m = runner.search(pat.regex, searchTarget, cursor, isFullLine, frameBackrefs, pat.action == null);
           if (m != null) {
             if (deferZeroWidthPop && m.start == cursor && m.end == cursor && pat.action?.kind == "pop") {
               if (deferredPopMatch == null) {
@@ -711,7 +783,8 @@ export class RuntimeHighlighter implements Highlighter {
           if (protoPats != null) {
             for (let i = 0; i < protoPats.length; i++) {
               const pat = protoPats[i];
-              const m = runner.search(pat.regex, searchTarget, cursor, isFullLine);
+              if (skippedPatterns != null && skippedPatterns.includes(pat)) continue;
+              const m = runner.search(pat.regex, searchTarget, cursor, isFullLine, frameBackrefs, pat.action == null);
               if (m != null) {
                 if (deferZeroWidthPop && m.start == cursor && m.end == cursor && pat.action?.kind == "pop") {
                   if (deferredPopMatch == null) {
@@ -742,7 +815,8 @@ export class RuntimeHighlighter implements Highlighter {
         const ownPats = this.flatOwnPatterns[topFrame.contextId];
         for (let i = 0; i < ownPats.length; i++) {
           const pat = ownPats[i];
-          const m = runner.search(pat.regex, searchTarget, cursor, isFullLine);
+          if (skippedPatterns != null && skippedPatterns.includes(pat)) continue;
+          const m = runner.search(pat.regex, searchTarget, cursor, isFullLine, frameBackrefs, pat.action == null);
           if (m != null) {
             if (deferZeroWidthPop && m.start == cursor && m.end == cursor && pat.action?.kind == "pop") {
               if (deferredPopMatch == null) {
@@ -819,6 +893,14 @@ export class RuntimeHighlighter implements Highlighter {
         continue;
       }
 
+      // If a zero-width push/pop cycle is stuck at the same cursor, consume 1 char inside
+      // the pushed context before popping so its meta_scope covers the offending character.
+      if (end == cursor && action?.kind == "pop" && zeroWidthSteps >= MAX_ZERO_WIDTH_STEPS) {
+        cursor++;
+        zeroWidthSteps = 0;
+        continue;
+      }
+
       // 4. Execute action with v2 scope boundary semantics.
       if (action == null) {
         emitMatchScopes(events, pattern, match);
@@ -871,6 +953,9 @@ export class RuntimeHighlighter implements Highlighter {
           winnerFromPrototype || parentFrame.suppressOwnPrototype;
         const targets = action.targets;
         const enteredContexts: CompiledContext[] = [];
+        const pushBackrefs = this.anyContextNeedsBackrefs(targets, pattern.withPrototype)
+          ? extractCaptureStrings(line, match)
+          : undefined;
 
         for (let i = 0; i < targets.length; i++) {
           if (state.contextStack.length >= MAX_STACK_DEPTH) break;
@@ -887,17 +972,22 @@ export class RuntimeHighlighter implements Highlighter {
             clearScopes(state, events, start, ctx.clearScopes);
           }
           pushScopes(state, events, start, ctx.metaScope);
-          state.contextStack.push(createFrame(ctx, nextDynProtos, suppressProto, 0));
+          if (start == end) {
+            pushScopes(state, events, end, ctx.metaContentScope);
+          }
+          state.contextStack.push(createFrame(ctx, nextDynProtos, suppressProto, 0, pushBackrefs));
           enteredContexts.push(ctx);
         }
         recordContexts(contextEvents, start, state);
 
         emitMatchScopes(events, pattern, match);
 
-        for (let i = 0; i < enteredContexts.length; i++) {
-          pushScopes(state, events, end, enteredContexts[i].metaContentScope);
+        if (start != end) {
+          for (let i = 0; i < enteredContexts.length; i++) {
+            pushScopes(state, events, end, enteredContexts[i].metaContentScope);
+          }
         }
-        if (start == end && enteredContexts.length > 0) {
+        if (start == end && action.pop == 0 && enteredContexts.length > 0) {
           zeroWidthPushDepth = state.contextStack.length;
           zeroWidthPushCursor = end;
         }
@@ -923,6 +1013,9 @@ export class RuntimeHighlighter implements Highlighter {
             ? topPopped.embedScopeCount
             : 0;
         const syntaxVersions = this.ir.syntaxVersions;
+        const setBackrefs = this.anyContextNeedsBackrefs(action.targets, pattern.withPrototype)
+          ? (extractCaptureStrings(line, match) ?? topPopped?.backrefs)
+          : undefined;
 
         // Pop meta_content_scope of v2 popped frames at `start` (does not cover triggering match).
         // In v1 syntaxes, `meta_content_scope` covers the match that triggers `set` (pops at `end`).
@@ -969,15 +1062,26 @@ export class RuntimeHighlighter implements Highlighter {
               clearScopes(state, events, start, ctx.clearScopes);
             }
             pushScopes(state, events, start, ctx.metaScope);
+            if (start == end) {
+              pushScopes(state, events, end, ctx.metaContentScope);
+            }
             state.contextStack.push(
-              createFrame(ctx, nextDynProtos, suppressProto, i == 0 ? transferredEmbedScopeCount : 0),
+              createFrame(
+                ctx,
+                nextDynProtos,
+                suppressProto,
+                i == 0 ? transferredEmbedScopeCount : 0,
+                setBackrefs,
+              ),
             );
             entered.push(ctx);
           }
           recordContexts(contextEvents, start, state);
           emitMatchScopes(events, pattern, match);
-          for (let i = 0; i < entered.length; i++) {
-            pushScopes(state, events, end, entered[i].metaContentScope);
+          if (start != end) {
+            for (let i = 0; i < entered.length; i++) {
+              pushScopes(state, events, end, entered[i].metaContentScope);
+            }
           }
         } else {
           // Popped frame(s) carry meta_scope/clear_scopes that cover the triggering match
@@ -1033,7 +1137,13 @@ export class RuntimeHighlighter implements Highlighter {
             pushScopes(state, events, end, ctx.metaScope);
             pushScopes(state, events, end, ctx.metaContentScope);
             state.contextStack.push(
-              createFrame(ctx, nextDynProtos, suppressProto, i == 0 ? transferredEmbedScopeCount : 0),
+              createFrame(
+                ctx,
+                nextDynProtos,
+                suppressProto,
+                i == 0 ? transferredEmbedScopeCount : 0,
+                setBackrefs,
+              ),
             );
           }
           recordContexts(contextEvents, end, state);
@@ -1059,8 +1169,8 @@ export class RuntimeHighlighter implements Highlighter {
 
         const popToDepth = state.contextStack.length;
         const targetCtx = contexts[action.target];
-        const rawParentDynProtos =
-          state.contextStack[state.contextStack.length - 1].dynamicPrototypes;
+        const parentEmbedFrame = state.contextStack[state.contextStack.length - 1];
+        const rawParentDynProtos = parentEmbedFrame.dynamicPrototypes;
         const parentDynamicProtos =
           winnerDynProtoIdx != -1
             ? rawParentDynProtos.slice(0, winnerDynProtoIdx)
@@ -1070,23 +1180,38 @@ export class RuntimeHighlighter implements Highlighter {
             ? [...parentDynamicProtos, pattern.withPrototype]
             : parentDynamicProtos.slice();
 
+        const isV1Embedder =
+          this.ir.syntaxVersions != null &&
+          this.ir.syntaxVersions[parentEmbedFrame.syntaxId] == 1;
+        const targetRootScopes =
+          targetCtx.syntaxId != parentEmbedFrame.syntaxId
+            ? (this.ir.syntaxRootScopes[targetCtx.syntaxId] ?? [])
+            : [];
         const effectiveEmbedScopes =
           action.embedScope.length > 0
-            ? action.embedScope
-            : (this.ir.syntaxRootScopes[targetCtx.syntaxId] ?? []);
-
-        emitMatchScopes(events, pattern, match);
+            ? isV1Embedder && targetRootScopes.length > 0
+              ? [...action.embedScope, ...targetRootScopes]
+              : action.embedScope
+            : targetRootScopes;
 
         if (state.contextStack.length < MAX_STACK_DEPTH) {
+          const needsEmbedBackrefs =
+            runner.isBackrefRegex(action.escape) ||
+            this.contextNeedsBackrefs[action.target] == 1 ||
+            (pattern.withPrototype != null && this.contextNeedsBackrefs[pattern.withPrototype] == 1);
+          const embedBackrefs = needsEmbedBackrefs
+            ? extractCaptureStrings(line, match)
+            : undefined;
+          pushScopes(state, events, start, targetCtx.metaScope);
+          emitMatchScopes(events, pattern, match);
           pushScopes(state, events, end, effectiveEmbedScopes);
           if (targetCtx.clearScopes != null) {
             clearScopes(state, events, end, targetCtx.clearScopes);
           }
-          pushScopes(state, events, end, targetCtx.metaScope);
           pushScopes(state, events, end, targetCtx.metaContentScope);
 
           state.contextStack.push(
-            createFrame(targetCtx, nextDynProtos, false, effectiveEmbedScopes.length),
+            createFrame(targetCtx, nextDynProtos, false, effectiveEmbedScopes.length, embedBackrefs),
           );
           recordContexts(contextEvents, end, state);
           state.embedEscapes.push({
@@ -1094,7 +1219,10 @@ export class RuntimeHighlighter implements Highlighter {
             escapeCaptures: action.escapeCaptures,
             popToDepth,
             embedScopeCount: effectiveEmbedScopes.length,
+            backrefs: embedBackrefs,
           });
+        } else {
+          emitMatchScopes(events, pattern, match);
         }
       } else if (action.kind == "branch") {
         if (action.pop > 0) {
@@ -1116,6 +1244,12 @@ export class RuntimeHighlighter implements Highlighter {
               : rawParentDynProtos.slice();
           const snapshot = cloneState(state);
           const stackDepth = state.contextStack.length;
+          const branchBackrefs = this.anyContextNeedsBackrefs(
+            action.alternatives,
+            pattern.withPrototype,
+          )
+            ? extractCaptureStrings(line, match)
+            : undefined;
           const bp: BranchPoint = {
             name: action.branchPoint,
             alternatives: action.alternatives,
@@ -1129,6 +1263,7 @@ export class RuntimeHighlighter implements Highlighter {
             pattern,
             match,
             stackDepth,
+            backrefs: branchBackrefs,
           };
           state.branchPoints.push(bp);
           if (branchContextPrefixes != null && contextEvents != null) {
@@ -1145,7 +1280,7 @@ export class RuntimeHighlighter implements Highlighter {
             clearScopes(state, events, start, firstCtx.clearScopes);
           }
           pushScopes(state, events, start, firstCtx.metaScope);
-          state.contextStack.push(createFrame(firstCtx, nextDynProtos, false, 0));
+          state.contextStack.push(createFrame(firstCtx, nextDynProtos, false, 0, branchBackrefs));
           recordContexts(contextEvents, start, state);
           emitMatchScopes(events, pattern, match);
           pushScopes(state, events, end, firstCtx.metaContentScope);
@@ -1178,6 +1313,7 @@ export class RuntimeHighlighter implements Highlighter {
               pattern: bp.pattern,
               match: bp.match,
               stackDepth: bp.stackDepth,
+              backrefs: bp.backrefs,
             };
 
             const restoredState = cloneState(bp.stateSnapshot);
@@ -1200,7 +1336,7 @@ export class RuntimeHighlighter implements Highlighter {
               clearScopes(restoredState, restoredEvents, bp.match.start, nextCtx.clearScopes);
             }
             pushScopes(restoredState, restoredEvents, bp.match.start, nextCtx.metaScope);
-            restoredState.contextStack.push(createFrame(nextCtx, nextDynProtos, false, 0));
+            restoredState.contextStack.push(createFrame(nextCtx, nextDynProtos, false, 0, bp.backrefs));
             recordContexts(restoredContextEvents, bp.match.start, restoredState);
             emitMatchScopes(restoredEvents, bp.pattern, bp.match);
             pushScopes(restoredState, restoredEvents, bp.cursor, nextCtx.metaContentScope);
@@ -1232,6 +1368,53 @@ export class RuntimeHighlighter implements Highlighter {
                   cursor: bp.cursor,
                   state: restoredState,
                   prefixEvents: restoredEvents,
+                  skipPattern: undefined,
+                },
+              };
+            }
+          } else if (lineDist <= MAX_BRANCH_REWIND_LINES) {
+            // All branch alternatives exhausted: rewind to before the branch match and
+            // skip the failed branch pattern at `bp.match.start` so subsequent rules can match.
+            const restoredState = cloneState(bp.stateSnapshot);
+            const restoredEvents = bp.prefixEvents.slice();
+            const savedCtxPrefix = branchContextPrefixes?.get(bp);
+            const restoredContextEvents =
+              contextEvents != null ? (savedCtxPrefix?.slice() ?? []) : undefined;
+
+            if (bp.line == state.line) {
+              state = restoredState;
+              events.length = 0;
+              for (let j = 0; j < restoredEvents.length; j++) {
+                events.push(restoredEvents[j]);
+              }
+              if (contextEvents != null && restoredContextEvents != null) {
+                contextEvents.length = 0;
+                for (let j = 0; j < restoredContextEvents.length; j++) {
+                  contextEvents.push(restoredContextEvents[j]);
+                }
+              }
+              cursor = bp.match.start;
+              if (skippedAtCursor == cursor && skippedPatterns != null) {
+                skippedPatterns.push(bp.pattern);
+              } else {
+                skippedAtCursor = cursor;
+                skippedPatterns = [bp.pattern];
+              }
+              zeroWidthSteps = 0;
+              zeroWidthPushDepth = -1;
+              zeroWidthPushCursor = -1;
+              runner.beginLine();
+              continue;
+            } else {
+              return {
+                events,
+                endState: state,
+                rewind: {
+                  toLine: bp.line,
+                  cursor: bp.match.start,
+                  state: restoredState,
+                  prefixEvents: restoredEvents,
+                  skipPattern: bp.pattern,
                 },
               };
             }

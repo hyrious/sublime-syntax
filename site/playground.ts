@@ -1,18 +1,20 @@
-import { getHighlighter as getEditorHighlighter } from "../.cache/site/editor-engine.js";
-import { compileSyntax } from "../src/compiler/index.ts";
-import { createHighlighter, type Highlighter } from "../src/core.ts";
 import goSyntaxRaw from "../test/fixtures/packages/Go/Go.sublime-syntax?raw";
+import jsonSyntaxRaw from "../test/fixtures/packages/JSON/JSON.sublime-syntax?raw";
 import jsPlainSyntaxRaw from "../test/fixtures/packages/JavaScript/JavaScript (Plain).sublime-syntax?raw";
 import jsRegexSyntaxRaw from "../test/fixtures/packages/JavaScript/Regular Expressions (JavaScript).sublime-syntax?raw";
 import jsSymbolListRaw from "../test/fixtures/packages/JavaScript/Symbol List.tmPreferences?raw";
 import tsPlainSyntaxRaw from "../test/fixtures/packages/JavaScript/TypeScript (Plain).sublime-syntax?raw";
 import tsSyntaxRaw from "../test/fixtures/packages/JavaScript/TypeScript.sublime-syntax?raw";
-import jsonSyntaxRaw from "../test/fixtures/packages/JSON/JSON.sublime-syntax?raw";
-import {
-  createSublimeEditor,
-  type EditorInspectInfo,
-  type SublimeEditorHandle,
-} from "./cm-sublime.ts";
+import regexSyntaxRaw from "../.cache/sublimehq-packages/Regular Expressions/RegExp.sublime-syntax?raw";
+import rubySqlEmbedRaw from "../.cache/sublimehq-packages/Ruby/Embeddings/SQL (for Ruby).sublime-syntax?raw";
+import rubySymbolListRaw from "../.cache/sublimehq-packages/Ruby/Symbol List - Methods.tmPreferences?raw";
+import rubySyntaxRaw from "../.cache/sublimehq-packages/Ruby/Ruby.sublime-syntax?raw";
+import sqlSyntaxRaw from "../.cache/sublimehq-packages/SQL/SQL.sublime-syntax?raw";
+
+import { getHighlighter as getEditorHighlighter } from "../.cache/site/editor-engine.js";
+import { compileSyntax } from "../src/compiler/index.ts";
+import { createHighlighter, type Highlighter } from "../src/core.ts";
+import { createSublimeEditor, type EditorInspectInfo, type SublimeEditorHandle } from "./cm-sublime.ts";
 import { getSiteTheme, SITE_THEMES } from "./themes.ts";
 
 const MARKDOWN_SYNTAX = `%YAML 1.2
@@ -106,6 +108,13 @@ const TS_FILES: Record<string, string> = {
   "Packages/JavaScript/Regular Expressions (JavaScript).sublime-syntax": jsRegexSyntaxRaw,
 };
 
+const RUBY_FILES: Record<string, string> = {
+  "Packages/Ruby/Ruby.sublime-syntax": rubySyntaxRaw,
+  "Packages/Ruby/Embeddings/SQL (for Ruby).sublime-syntax": rubySqlEmbedRaw,
+  "Packages/SQL/SQL.sublime-syntax": sqlSyntaxRaw,
+  "Packages/Regular Expressions/RegExp.sublime-syntax": regexSyntaxRaw,
+};
+
 interface PlaygroundPreset {
   readonly id: string;
   readonly label: string;
@@ -187,6 +196,36 @@ func StartServer(ctx context.Context, cfg ServerConfig) error {
 \t<-ctx.Done()
 \treturn ctx.Err()
 }
+`,
+  },
+  {
+    id: "ruby",
+    label: "Ruby (Heredoc)",
+    entry: "Packages/Ruby/Ruby.sublime-syntax",
+    files: RUBY_FILES,
+    tmPreferences: rubySymbolListRaw,
+    sample: `# Official SublimeHQ/Packages Ruby.sublime-syntax with dynamic \\1 / \\3 backreferences
+class ReportBuilder
+  def build(name, count)
+    # Trailing arguments (, 1, :sym) stay Ruby code; heredoc body starts on next line
+    foo(<<-EOF, 1, :sym)
+      Hello, #{name}!
+      Items: #{count}
+    EOF
+
+    # Embedded SQL heredoc with trailing arguments
+    exec_sql(<<~'SQL', count, :readonly)
+      SELECT id, title
+      FROM reports
+      WHERE owner = $1
+      LIMIT $2;
+    SQL
+  end
+
+  def literal_demo
+    %q|custom delimiter via \\1|
+  end
+end
 `,
   },
   {
@@ -339,7 +378,8 @@ export function mountPlayground(
   }
   themeSelect.value = activeThemeId;
 
-  const sublimeSyntaxHighlighter = getEditorHighlighter("sublime-syntax") ?? null;
+  const sublimeSyntaxHighlighter =
+    getEditorHighlighter("sublime-text-syntax-definition-yaml") ?? null;
   const tmPrefsHighlighter = getEditorHighlighter("textmate-preferences-plist-xml") ?? null;
   const initialTheme = getSiteTheme(activeThemeId).scheme;
 

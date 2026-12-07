@@ -93,14 +93,17 @@ function splitMetaAndBody(items: RawContextItem[]): {
   meta: RawContextItem[];
   body: RawContextItem[];
 } {
-  let i = 0;
-  while (i < items.length && isMetaItem(items[i])) {
-    i++;
+  const meta: RawContextItem[] = [];
+  const body: RawContextItem[] = [];
+  for (let i = 0; i < items.length; i++) {
+    const item = items[i];
+    if (isMetaItem(item)) {
+      meta.push(item);
+    } else {
+      body.push(item);
+    }
   }
-  return {
-    meta: items.slice(0, i),
-    body: items.slice(i),
-  };
+  return { meta, body };
 }
 
 function mergeContextItems(
@@ -189,14 +192,27 @@ export function compileEngine(options: CompileEngineOptions): CompiledEngine {
   const resolvedCache = new Map<string, ResolvedSyntax>();
   const resolvingStack = new Set<string>();
 
+  const basenameToPath = new Map<string, string>();
+  for (const path of rawSyntaxes.keys()) {
+    const slashIdx = path.lastIndexOf("/");
+    const base = slashIdx == -1 ? path : path.slice(slashIdx + 1);
+    if (!basenameToPath.has(base)) {
+      basenameToPath.set(base, path);
+    }
+  }
+
   function resolveSyntaxPath(fromPath: string, refPath: string): string {
     if (rawSyntaxes.has(refPath)) return refPath;
     if (!refPath.includes("/")) {
-      const slashIdx = fromPath.lastIndexOf("/");
-      if (slashIdx != -1) {
-        const sibling = fromPath.slice(0, slashIdx + 1) + refPath;
-        if (rawSyntaxes.has(sibling)) return sibling;
+      // Search same directory, then parent directories, then global basename lookup (Sublime Text behavior).
+      let dirEnd = fromPath.lastIndexOf("/");
+      while (dirEnd != -1) {
+        const candidate = fromPath.slice(0, dirEnd + 1) + refPath;
+        if (rawSyntaxes.has(candidate)) return candidate;
+        dirEnd = fromPath.lastIndexOf("/", dirEnd - 1);
       }
+      const byBase = basenameToPath.get(refPath);
+      if (byBase != null) return byBase;
     }
     return refPath;
   }
@@ -652,7 +668,7 @@ export function compileEngine(options: CompileEngineOptions): CompiledEngine {
           resolved.variables,
           `${itemDiag}.escape`,
         );
-        const escapeRegexId = regexPool.compile(expandedEscape, `${itemDiag}.escape`);
+        const escapeRegexId = regexPool.compile(expandedEscape, `${itemDiag}.escape`, true);
         action = {
           kind: "embed",
           target: targetId,

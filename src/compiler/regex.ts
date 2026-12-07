@@ -36,6 +36,171 @@ function isAnchoredAtLineStart(source: string): boolean {
   return true;
 }
 
+// Rewrites cross-pattern backreferences (e.g. `\1`, `\3` referencing captures from a parent
+// `push`/`set`/`embed` match) into ASCII placeholders that `oniguruma-to-es` preserves verbatim.
+function rewriteExternalBackrefs(pattern: string, forceExternal = false): string {
+  if (!pattern.includes("\\")) return pattern;
+
+  let out = "";
+  let groupCount = 0;
+  let classDepth = 0;
+  let classJustOpened = false;
+  // Track free-spacing mode `(?x)` via a stack of group-scoped flags.
+  const xModeStack: boolean[] = [false];
+  let i = 0;
+  const len = pattern.length;
+
+  while (i < len) {
+    const ch = pattern.charCodeAt(i);
+    const inXMode = xModeStack[xModeStack.length - 1];
+
+    if (ch == 92 /* '\\' */) {
+      if (i + 1 >= len) {
+        out += "\\";
+        break;
+      }
+      const next = pattern.charCodeAt(i + 1);
+      if (classDepth == 0 && next >= 49 /* '1' */ && next <= 57 /* '9' */) {
+        const refNum = next - 48;
+        if (forceExternal || refNum > groupCount) {
+          // Wrap in a non-capturing group only when immediately followed by a quantifier.
+          const after = i + 2 < len ? pattern.charCodeAt(i + 2) : 0;
+          const needsGroup =
+            after == 42 /* '*' */ ||
+            after == 43 /* '+' */ ||
+            after == 63 /* '?' */ ||
+            after == 123 /* '{' */;
+          const placeholder = `__SUBLIME_BR_${refNum}__`;
+          out += needsGroup ? `(?:${placeholder})` : placeholder;
+          i += 2;
+          continue;
+        }
+      }
+      out += pattern.slice(i, i + 2);
+      i += 2;
+      classJustOpened = false;
+      continue;
+    }
+
+    if (classDepth > 0) {
+      if (ch == 91 /* '[' */ && i + 1 < len && pattern.charCodeAt(i + 1) == 58 /* ':' */) {
+        const close = pattern.indexOf(":]", i + 2);
+        if (close != -1) {
+          out += pattern.slice(i, close + 2);
+          i = close + 2;
+          classJustOpened = false;
+          continue;
+        }
+      }
+      if (ch == 91 /* '[' */) {
+        classDepth++;
+        classJustOpened = true;
+        out += "[";
+        i++;
+        continue;
+      }
+      if (ch == 93 /* ']' */ && !classJustOpened) {
+        classDepth--;
+        out += "]";
+        i++;
+        continue;
+      }
+      if (ch == 94 /* '^' */ && classJustOpened) {
+        out += "^";
+        i++;
+        continue;
+      }
+      classJustOpened = false;
+      out += pattern[i];
+      i++;
+      continue;
+    }
+
+    if (inXMode && ch == 35 /* '#' */) {
+      const nl = pattern.indexOf("\n", i);
+      const end = nl == -1 ? len : nl + 1;
+      out += pattern.slice(i, end);
+      i = end;
+      continue;
+    }
+
+    if (ch == 91 /* '[' */) {
+      classDepth = 1;
+      classJustOpened = true;
+      out += "[";
+      i++;
+      continue;
+    }
+
+    if (ch == 40 /* '(' */) {
+      if (i + 1 < len && pattern.charCodeAt(i + 1) == 63 /* '?' */) {
+        const c2 = i + 2 < len ? pattern.charCodeAt(i + 2) : 0;
+        if (c2 == 35 /* '#' */) {
+          // Inline comment (?#...)
+          let j = i + 3;
+          while (j < len) {
+            if (pattern.charCodeAt(j) == 92 /* '\\' */) {
+              j += 2;
+              continue;
+            }
+            if (pattern.charCodeAt(j) == 41 /* ')' */) {
+              j++;
+              break;
+            }
+            j++;
+          }
+          out += pattern.slice(i, j);
+          i = j;
+          continue;
+        }
+        // Check inline mode modifiers: (?x), (?-x), (?i-x:...)
+        const modMatch = /^\(\?([imsx]*)(?:-([imsx]*))?([:)])/.exec(pattern.slice(i));
+        if (modMatch != null) {
+          let nextX = inXMode;
+          if (modMatch[1].includes("x")) nextX = true;
+          if (modMatch[2]?.includes("x")) nextX = false;
+          if (modMatch[3] == ")") {
+            // Standalone modifier (?x) updates current scope
+            xModeStack[xModeStack.length - 1] = nextX;
+            out += modMatch[0];
+            i += modMatch[0].length;
+            continue;
+          }
+          // Scoped modifier (?x:...) pushes a group frame
+          xModeStack.push(nextX);
+          out += modMatch[0];
+          i += modMatch[0].length;
+          continue;
+        }
+        if (c2 == 60 /* '<' */) {
+          const c3 = i + 3 < len ? pattern.charCodeAt(i + 3) : 0;
+          if (c3 != 61 /* '=' */ && c3 != 33 /* '!' */) {
+            groupCount++;
+          }
+        } else if (c2 == 39 /* "'" */) {
+          groupCount++;
+        }
+        xModeStack.push(inXMode);
+      } else {
+        groupCount++;
+        xModeStack.push(inXMode);
+      }
+      out += "(";
+      i++;
+      continue;
+    }
+
+    if (ch == 41 /* ')' */ && xModeStack.length > 1) {
+      xModeStack.pop();
+    }
+
+    out += pattern[i];
+    i++;
+  }
+
+  return out;
+}
+
 export class RegexPool {
   readonly regexes: CompiledRegex[] = [];
   private readonly intern = new Map<string, RegexId>();
@@ -47,14 +212,20 @@ export class RegexPool {
     this.accuracy = options.accuracy ?? "default";
   }
 
-  compile(onigPattern: string, diagnosticContext: string): RegexId {
-    const existing = this.intern.get(onigPattern);
+  compile(
+    onigPattern: string,
+    diagnosticContext: string,
+    forceExternalBackrefs = false,
+  ): RegexId {
+    const cacheKey = forceExternalBackrefs ? `E\0${onigPattern}` : onigPattern;
+    const existing = this.intern.get(cacheKey);
     if (existing != null) {
       return existing;
     }
 
     try {
-      const details = toRegExpDetails(onigPattern, {
+      const prepared = rewriteExternalBackrefs(onigPattern, forceExternalBackrefs);
+      const details = toRegExpDetails(prepared, {
         target: this.target,
         accuracy: this.accuracy,
         global: true,
@@ -71,7 +242,7 @@ export class RegexPool {
 
       const id = this.regexes.length;
       this.regexes.push(compiled);
-      this.intern.set(onigPattern, id);
+      this.intern.set(cacheKey, id);
       return id;
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);

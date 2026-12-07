@@ -13,7 +13,7 @@ JavaScript / TypeScript syntax highlighter, symbol indexer, and AOT compiler for
 
 | Subpath | Purpose | Runtime Deps |
 | --- | --- | --- |
-| `@hyrious/sublime-syntax` | **Batteries-included default** — 23 precompiled official core languages + Mariana theme + `codeToHtml` / `codeToAnsi` / `indexFiles` | Zero compiler deps |
+| `@hyrious/sublime-syntax` | **Batteries-included default** — 27 precompiled official core languages + Mariana theme + `codeToHtml` / `codeToAnsi` / `indexFiles` | Zero compiler deps |
 | `@hyrious/sublime-syntax/core` | **Slim zero-dependency core** — runtime engine, HTML/ANSI renderers, themes, selector, indexer (for custom AOT bundles) | **0 external deps** |
 | `@hyrious/sublime-syntax/compiler` | **AOT compiler** — YAML loader, Oniguruma transpiler, optimizer, ESM/JSON codegen | `yaml`, `oniguruma-to-es` |
 
@@ -21,7 +21,7 @@ JavaScript / TypeScript syntax highlighter, symbol indexer, and AOT compiler for
 
 ### Highlighting (`codeToHtml` / `codeToAnsi` / `codeToTokens`)
 
-Comes with 23 precompiled official `sublimehq/Packages` languages (`typescript`, `tsx`, `javascript`, `jsx`, `go`, `python`, `json`, `html`, `css`, `xml`, `toml`, `sql`, `c`, etc.) and a built-in **Mariana** color scheme:
+Comes with 27 precompiled official `sublimehq/Packages` languages (`typescript`, `tsx`, `javascript`, `jsx`, `go`, `python`, `ruby`, `bash`, `zsh`, `json`, `html`, `css`, `xml`, `toml`, `sql`, `c`, `c++`, etc.) and a built-in **Mariana** color scheme:
 
 ```ts
 import { codeToAnsi, codeToHtml, codeToTokens } from "@hyrious/sublime-syntax";
@@ -97,12 +97,12 @@ npx sublime-syntax compile path/to/Packages/Go path/to/Packages/JSON --strip-nam
 # Rebuild the bundled official core languages (cached under .cache/sublimehq-packages)
 npm run build:packages
 
-# Run all 47 official sublimehq/Packages syntax tests for the 23 built-in languages (reuses .cache)
+# Run all 55 official sublimehq/Packages syntax tests for the 27 built-in languages (reuses .cache)
 npm run test:packages
 ```
 
 ```ts
-// Swap from the default 23-language bundle to your custom AOT bundle in one line:
+// Swap from the default 27-language bundle to your custom AOT bundle in one line:
 import { codeToHtml, indexFiles } from "./my-engine.mjs";
 ```
 

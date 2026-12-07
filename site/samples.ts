@@ -144,6 +144,41 @@ class BatchProcessor:
             yield buf`,
   },
   {
+    id: "ruby",
+    lang: "ruby",
+    label: "Ruby",
+    filename: "heredoc.rb",
+    code: `# Dynamic heredoc backreferences (\\3) & trailing-line expressions
+class QueryRunner
+  def initialize(table)
+    @table = table
+  end
+
+  def render_report(user, limit)
+    # Arguments after <<-EOF are parsed as normal Ruby before the body begins
+    foo(<<-EOF, 1, :sym)
+      Hello, #{user.capitalize}!
+      Requested limit: #{limit}
+    EOF
+
+    # Embedded SQL heredoc with trailing arguments
+    exec_query(<<~'SQL', limit, :readonly)
+      SELECT id, name, created_at
+      FROM reports
+      WHERE active = TRUE
+      ORDER BY created_at DESC
+      LIMIT $1;
+    SQL
+  end
+
+  def format_pattern(tag)
+    # Custom-delimiter literals & regexes using \\1 backreferences
+    label = %q|tag=#{tag}|
+    [label, %r!^\\s*(#{Regexp.escape(tag)})$!i]
+  end
+end`,
+  },
+  {
     id: "html",
     lang: "html",
     label: "HTML + CSS + JS",

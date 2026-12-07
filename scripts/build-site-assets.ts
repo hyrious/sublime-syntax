@@ -30,6 +30,8 @@ const AOT_PACKAGES: readonly {
   },
   { id: "Go", label: "Go", description: "Go syntax & symbols" },
   { id: "Python", label: "Python", description: "Python 3 syntax & symbols" },
+  { id: "Ruby", label: "Ruby", description: "Ruby syntax, heredocs & symbols" },
+  { id: "ShellScript", label: "ShellScript", description: "Bash / shell syntax" },
   {
     id: "HTML",
     label: "HTML",
@@ -47,173 +49,6 @@ const AOT_PACKAGES: readonly {
     description: "Shared regex grammar",
   },
 ];
-
-// Lightweight Sublime Syntax (.sublime-syntax) grammar using PackageDev's exact scopes,
-// embedding official PackageDev Oniguruma RegExp and Scope Selector grammars without \1 backrefs.
-const SUBLIME_SYNTAX_GRAMMAR = `%YAML 1.2
----
-name: Sublime Syntax
-file_extensions: [sublime-syntax]
-scope: source.yaml.sublime.syntax
-version: 2
-
-contexts:
-  main:
-    - include: comments
-    - match: '^%YAML\\b.*$'
-      scope: meta.directive.yaml keyword.control.directive.yaml
-    - match: '^(?:---|\\.\\.\\.)\\s*$'
-      scope: punctuation.definition.document.yaml
-    - match: '^(\\s*)(-)(?=\\s)'
-      captures:
-        2: punctuation.definition.block.sequence.item.yaml
-      push: rule-line
-    - include: key-rules
-    - include: values
-
-  rule-line:
-    - include: key-rules
-    - include: values
-    - match: '$'
-      pop: true
-
-  key-rules:
-    - match: '(name|version|extends)(\\s*)(:)'
-      captures:
-        1: storage.type.sublime-syntax
-        3: punctuation.separator.key-value.mapping.yaml
-    - match: '(file_extensions|apply_prototype)(\\s*)(:)'
-      captures:
-        1: entity.name.tag.yaml
-        3: punctuation.separator.key-value.mapping.yaml
-    - match: '(hidden|clear_scopes|meta_prepend|meta_append)(\\s*)(:)'
-      captures:
-        1: storage.modifier.sublime-syntax
-        3: punctuation.separator.key-value.mapping.yaml
-    - match: '(first_line_match|match|escape)(\\s*)(:)(\\s*)'
-      captures:
-        1: keyword.other.match.sublime-syntax
-        3: punctuation.separator.key-value.mapping.yaml
-      push: regex-value
-    - match: '(scope|meta_scope|meta_content_scope|embed_scope)(\\s*)(:)(\\s*)'
-      captures:
-        1: storage.type.scope-name.meta.sublime-syntax
-        3: punctuation.separator.key-value.mapping.yaml
-      push: scope-value
-    - match: '(captures|escape_captures)(\\s*)(:)'
-      captures:
-        1: storage.type.captures.sublime-syntax
-        3: punctuation.separator.key-value.mapping.yaml
-    - match: '(include)(\\s*)(:)'
-      captures:
-        1: keyword.operator.include.sublime-syntax
-        3: punctuation.separator.key-value.mapping.yaml
-    - match: '(variables|contexts|push|set|pop|embed|with_prototype|branch|fail|meta_include_prototype)(\\s*)(:)'
-      captures:
-        1: keyword.control.flow.sublime-syntax
-        3: punctuation.separator.key-value.mapping.yaml
-    - match: '(branch_point)(\\s*)(:)'
-      captures:
-        1: keyword.declaration.branch-point.sublime-syntax
-        3: punctuation.separator.key-value.mapping.yaml
-    - match: '(scope)(:)(?=[A-Za-z0-9_.-])'
-      captures:
-        1: support.type.scope-prefix.sublime-syntax
-        2: punctuation.separator.key-value.yaml
-    - match: '^(\\s*)([A-Za-z0-9_.-]+)(\\s*)(:)'
-      captures:
-        2: entity.name.class.context.sublime-syntax
-        4: punctuation.separator.key-value.mapping.yaml
-
-  comments:
-    - match: '#.*$'
-      scope: comment.line.number-sign.yaml
-
-  regex-value:
-    - match: "'"
-      scope: punctuation.definition.string.begin.yaml
-      embed: scope:source.regexp.oniguruma
-      embed_scope: string.quoted.single.yaml meta.regex.sublime-syntax
-      escape: "'"
-      escape_captures:
-        0: punctuation.definition.string.end.yaml
-      pop: true
-    - match: '"'
-      scope: punctuation.definition.string.begin.yaml
-      embed: scope:source.regexp.oniguruma
-      embed_scope: string.quoted.double.yaml meta.regex.sublime-syntax
-      escape: '(?<!\\\\)"'
-      escape_captures:
-        0: punctuation.definition.string.end.yaml
-      pop: true
-    - match: '[|>][+-]?\\d*'
-      scope: keyword.control.flow.block-scalar.yaml
-      pop: true
-    - match: '$'
-      pop: true
-    - match: '(?=\\S)'
-      embed: scope:source.regexp.oniguruma
-      embed_scope: string.unquoted.yaml meta.regex.sublime-syntax
-      escape: '(?=\\s*(?:#|$))'
-      pop: true
-
-  scope-value:
-    - match: "'"
-      scope: punctuation.definition.string.begin.yaml
-      embed: scope:source.sublime.scope-selector
-      embed_scope: string.quoted.single.yaml meta.scope.sublime-syntax
-      escape: "'"
-      escape_captures:
-        0: punctuation.definition.string.end.yaml
-      pop: true
-    - match: '"'
-      scope: punctuation.definition.string.begin.yaml
-      embed: scope:source.sublime.scope-selector
-      embed_scope: string.quoted.double.yaml meta.scope.sublime-syntax
-      escape: '(?<!\\\\)"'
-      escape_captures:
-        0: punctuation.definition.string.end.yaml
-      pop: true
-    - match: '$'
-      pop: true
-    - match: '(?=\\S)'
-      embed: scope:source.sublime.scope-selector
-      embed_scope: meta.scope.sublime-syntax
-      escape: '(?=\\s*(?:#|$))'
-      pop: true
-
-  values:
-    - match: '\\{\\{[A-Za-z0-9_.-]+\\}\\}'
-      scope: variable.other.placeholder.sublime-syntax
-    - match: "'"
-      scope: punctuation.definition.string.begin.yaml
-      push:
-        - meta_scope: string.quoted.single.yaml
-        - match: "''"
-          scope: constant.character.escape.yaml
-        - match: '\\{\\{[A-Za-z0-9_.-]+\\}\\}'
-          scope: variable.other.placeholder.sublime-syntax
-        - match: "'"
-          scope: punctuation.definition.string.end.yaml
-          pop: true
-    - match: '"'
-      scope: punctuation.definition.string.begin.yaml
-      push:
-        - meta_scope: string.quoted.double.yaml
-        - match: '\\\\.'
-          scope: constant.character.escape.yaml
-        - match: '\\{\\{[A-Za-z0-9_.-]+\\}\\}'
-          scope: variable.other.placeholder.sublime-syntax
-        - match: '"'
-          scope: punctuation.definition.string.end.yaml
-          pop: true
-    - match: '\\b(?:true|false|null)\\b'
-      scope: constant.language.yaml
-    - match: '\\b\\d+(?:\\.\\d+)?\\b'
-      scope: constant.numeric.yaml
-    - match: '[\\[\\]\\{\\},]'
-      scope: punctuation.separator.yaml
-`;
 
 function ensurePackageDevCache(): void {
   const probe = join(
@@ -268,6 +103,12 @@ function buildEditorEngine(): void {
   const files: Record<string, string> = {};
   collectSyntaxDir(
     PACKAGES_CACHE_DIR,
+    join(PACKAGES_CACHE_DIR, "YAML"),
+    "Packages/",
+    files,
+  );
+  collectSyntaxDir(
+    PACKAGES_CACHE_DIR,
     join(PACKAGES_CACHE_DIR, "XML"),
     "Packages/",
     files,
@@ -284,10 +125,9 @@ function buildEditorEngine(): void {
     "Packages/PackageDev/Package/",
     files,
   );
-  files["Packages/Site/Sublime Syntax.sublime-syntax"] = SUBLIME_SYNTAX_GRAMMAR;
 
   const entries = [
-    "Packages/Site/Sublime Syntax.sublime-syntax",
+    "Packages/PackageDev/Package/Sublime Text Syntax Definition/Sublime Text Syntax Definition.sublime-syntax",
     "Packages/PackageDev/Package/TextMate Preferences/TextMate Preferences.sublime-syntax",
   ];
 

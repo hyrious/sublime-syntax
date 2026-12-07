@@ -1,5 +1,5 @@
 // Default batteries-included entrypoint (`@hyrious/sublime-syntax`).
-// Ships 23 precompiled official SublimeHQ core languages + Mariana theme + Shiki-like & indexer APIs.
+// Ships 27 precompiled official SublimeHQ core languages + Mariana theme + Shiki-like & indexer APIs.
 // Zero compiler dependencies at runtime. For custom/minimal bundles, see `@hyrious/sublime-syntax/core`
 // and `@hyrious/sublime-syntax/compiler`.
 

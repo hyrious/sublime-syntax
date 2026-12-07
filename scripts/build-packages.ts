@@ -24,6 +24,8 @@ const CORE_PACKAGES = [
   "JavaScript",
   "Go",
   "Python",
+  "Ruby",
+  "ShellScript",
   "SQL",
   "C++",
   "Regular Expressions",

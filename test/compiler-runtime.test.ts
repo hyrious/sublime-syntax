@@ -431,4 +431,165 @@ contexts:
       contexts: ["HTML.sublime-syntax#main"],
     });
   });
+
+  it("supports cross-pattern backreferences (\\1, \\3) for Ruby-style heredocs and custom delimiters", () => {
+    const src = `
+%YAML 1.2
+---
+scope: source.mini-ruby
+version: 2
+contexts:
+  main:
+    - match: '(<<[-~])(["'']?)(\\w+)(\\2)'
+      captures:
+        1: punctuation.definition.heredoc
+        3: entity.name.tag.heredoc
+      push: [heredoc-body, trailing-line]
+    - match: '%q([^\\w\\s])'
+      scope: punctuation.definition.string.begin
+      push:
+        - meta_scope: string.quoted.other
+        - match: '\\1'
+          scope: punctuation.definition.string.end
+          pop: true
+    - match: ':[a-z_]+'
+      scope: constant.other.symbol
+    - match: '\\b\\d+\\b'
+      scope: constant.numeric
+  trailing-line:
+    - clear_scopes: 1
+    - match: '^'
+      pop: true
+    - include: main
+  heredoc-body:
+    - meta_scope: string.unquoted.heredoc
+    - match: '^\\s*(\\3)$'
+      captures:
+        1: entity.name.tag.heredoc
+      pop: true
+`;
+    const ir = compileSyntax({ entry: "mini-ruby.sublime-syntax", files: { "mini-ruby.sublime-syntax": src } });
+    const hl = createHighlighter(ir);
+    const lines = [
+      "foo(<<-EOF, 1, :sym)",
+      "  hello heredoc",
+      "  EOF",
+      "s = %q|hi| + 2",
+    ];
+    const tokenized = hl.tokenizeDocument(lines);
+    const toView = (lineIdx: number) =>
+      tokenized[lineIdx].map((t) => ({
+        text: lines[lineIdx].slice(t.start, t.end),
+        scopes: t.scopes.map((id) => ir.scopes[id]),
+      }));
+
+    // Line 0: `1` and `:sym` after `<<-EOF` are parsed as normal code (not heredoc string)
+    expect(toView(0)).toContainEqual({
+      text: "EOF",
+      scopes: ["source.mini-ruby", "entity.name.tag.heredoc"],
+    });
+    expect(toView(0)).toContainEqual({
+      text: "1",
+      scopes: ["source.mini-ruby", "constant.numeric"],
+    });
+    expect(toView(0)).toContainEqual({
+      text: ":sym",
+      scopes: ["source.mini-ruby", "constant.other.symbol"],
+    });
+
+    // Line 1: body is inside heredoc string
+    expect(toView(1)).toEqual([
+      { text: "  hello heredoc", scopes: ["source.mini-ruby", "string.unquoted.heredoc"] },
+    ]);
+
+    // Line 2: indented EOF closes the heredoc via \3 backreference
+    expect(toView(2)).toContainEqual({
+      text: "EOF",
+      scopes: ["source.mini-ruby", "string.unquoted.heredoc", "entity.name.tag.heredoc"],
+    });
+
+    // Line 3: back in main; `%q|hi|` uses \1 with regex-special char `|` escaped properly
+    expect(toView(3)).toContainEqual({
+      text: "hi",
+      scopes: ["source.mini-ruby", "string.quoted.other"],
+    });
+    expect(toView(3)).toContainEqual({
+      text: "2",
+      scopes: ["source.mini-ruby", "constant.numeric"],
+    });
+  });
+
+  it("rewinds past exhausted branch alternatives and preserves scope order on zero-width multi-set with clear_scopes", () => {
+    const src = `
+%YAML 1.2
+---
+scope: source.branch-edge
+version: 2
+contexts:
+  main:
+    - match: '(?=\\{)'
+      branch_point: brace
+      branch:
+        - brace-seq
+    - match: '\\{'
+      scope: punctuation.block.begin
+      push: block
+    - match: '(?=fn\\b)'
+      push: fn-begin
+  brace-seq:
+    - match: '\\{'
+      scope: punctuation.interp.begin
+      push:
+        - match: '\\d+\\}'
+          pop: 2
+        - match: '\\s'
+          fail: brace
+  block:
+    - meta_scope: meta.block
+    - match: '\\}'
+      scope: punctuation.block.end
+      pop: true
+  fn-begin:
+    - meta_scope: meta.fn
+    - match: ''
+      set:
+        - fn-body
+        - fn-header
+  fn-body:
+    - meta_content_scope: meta.fn
+    - match: ';'
+      pop: true
+  fn-header:
+    - clear_scopes: 1
+    - meta_content_scope: meta.fn.name
+    - match: 'fn'
+      scope: keyword.fn
+      pop: true
+`;
+    const ir = compileSyntax({ entry: "edge.sublime-syntax", files: { "edge.sublime-syntax": src } });
+    const hl = createHighlighter(ir);
+    const lines = ["{ hi }", "fn;"];
+    const tokenized = hl.tokenizeDocument(lines);
+    const toView = (lineIdx: number) =>
+      tokenized[lineIdx].map((t) => ({
+        text: lines[lineIdx].slice(t.start, t.end),
+        scopes: t.scopes.map((id) => ir.scopes[id]),
+      }));
+
+    // Line 0: brace-seq fails on space and has no more alternatives -> rewinds and matches `{` as block
+    expect(toView(0)[0]).toEqual({
+      text: "{",
+      scopes: ["source.branch-edge", "meta.block", "punctuation.block.begin"],
+    });
+    expect(toView(0)[toView(0).length - 1]).toEqual({
+      text: "}",
+      scopes: ["source.branch-edge", "meta.block", "punctuation.block.end"],
+    });
+
+    // Line 1: fn-header clears `meta.fn` (not `source.branch-edge`), and `;` pops cleanly back to root
+    expect(toView(1)).toEqual([
+      { text: "fn", scopes: ["source.branch-edge", "keyword.fn"] },
+      { text: ";", scopes: ["source.branch-edge"] },
+    ]);
+  });
 });
