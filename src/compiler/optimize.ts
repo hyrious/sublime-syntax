@@ -349,6 +349,7 @@ export function optimizeEngine(
     regexes: newRegexes,
     prototypes: newPrototypes,
     syntaxRootScopes: engine.syntaxRootScopes,
+    syntaxVersions: engine.syntaxVersions,
     languages: newLanguages,
     symbolRules: engine.symbolRules,
     flattened: !hasAnyInclude,

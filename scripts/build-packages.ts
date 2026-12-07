@@ -1,17 +1,16 @@
-import { execSync } from "node:child_process";
 import {
   existsSync,
   mkdirSync,
   readdirSync,
   readFileSync,
-  rmSync,
   writeFileSync,
 } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import { gzipSync } from "node:zlib";
 import { compileEngine, emitEngineModule } from "../src/compiler/index.ts";
+import { ensurePackagesCache, PACKAGES_CACHE_DIR } from "./packages-cache.ts";
 
-const CACHE_DIR = resolve(".cache/sublimehq-packages");
+const CACHE_DIR = PACKAGES_CACHE_DIR;
 const OUT_FILE = resolve("src/prebuilt/engine.js");
 const OUT_DTS = resolve("src/prebuilt/engine.d.ts");
 
@@ -39,34 +38,6 @@ const DEFAULT_SYMBOL_RULES = [
   { selector: "entity.name.struct, entity.name.enum, entity.name.interface, entity.name.trait, entity.name.type", kind: "type" },
   { selector: "entity.name.section", kind: "section" },
 ];
-
-function ensurePackagesCache(refresh: boolean): void {
-  if (refresh && existsSync(CACHE_DIR)) {
-    rmSync(CACHE_DIR, { recursive: true, force: true });
-  }
-  if (existsSync(join(CACHE_DIR, "Go/Go.sublime-syntax"))) {
-    console.log(`Using cached sublimehq/Packages at ${CACHE_DIR}`);
-    return;
-  }
-
-  mkdirSync(CACHE_DIR, { recursive: true });
-  console.log("Fetching sublimehq/Packages (shallow tarball) into .cache/sublimehq-packages...");
-  const t0 = performance.now();
-  try {
-    execSync(
-      `curl -fsSL https://codeload.github.com/sublimehq/Packages/tar.gz/refs/heads/master | tar -xz --strip-components=1 -C "${CACHE_DIR}"`,
-      { stdio: "inherit" },
-    );
-  } catch {
-    console.log("Tarball download failed, falling back to git clone --depth=1...");
-    rmSync(CACHE_DIR, { recursive: true, force: true });
-    execSync(
-      `git clone --depth=1 https://github.com/sublimehq/Packages.git "${CACHE_DIR}"`,
-      { stdio: "inherit" },
-    );
-  }
-  console.log(`Fetched sublimehq/Packages in ${((performance.now() - t0) / 1000).toFixed(1)}s`);
-}
 
 function collectPackageDir(
   pkgName: string,

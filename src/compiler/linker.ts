@@ -322,6 +322,7 @@ export function compileEngine(options: CompileEngineOptions): CompiledEngine {
   const syntaxPathToId = new Map<string, SyntaxId>();
   const prototypes: number[] = [];
   const syntaxRootScopes: ScopeId[][] = [];
+  const syntaxVersions: number[] = [];
   const contexts: CompiledContext[] = [];
   const namedContextIds = new Map<string, ContextId>();
   const ignoreMissingScopeRefs = options.ignoreMissingScopeRefs ?? true;
@@ -337,6 +338,7 @@ export function compileEngine(options: CompileEngineOptions): CompiledEngine {
     syntaxPathToId.set(path, syntaxId);
     prototypes.push(-1);
     syntaxRootScopes.push(parseScopeList(resolved.scope));
+    syntaxVersions.push(resolved.version);
 
     if ("prototype" in resolved.contexts) {
       prototypes[syntaxId] = compileNamedContext(path, "prototype");
@@ -407,6 +409,36 @@ export function compileEngine(options: CompileEngineOptions): CompiledEngine {
     return id;
   }
 
+  // When a push/set/branch targets another syntax's `main` context (e.g. `push: scope:source.sql`),
+  // Sublime pushes that foreign syntax's top-level `scope` in addition to `main`'s own meta scopes.
+  function compileExternalMainContext(syntaxPath: string): ContextId {
+    const key = `${syntaxPath}#__ext_main__`;
+    const existing = namedContextIds.get(key);
+    if (existing != null) return existing;
+
+    const mainId = compileNamedContext(syntaxPath, "main");
+    const mainCtx = contexts[mainId];
+    const rootScopes = syntaxRootScopes[mainCtx.syntaxId] ?? [];
+    if (rootScopes.length == 0) {
+      namedContextIds.set(key, mainId);
+      return mainId;
+    }
+
+    const id = contexts.length;
+    namedContextIds.set(key, id);
+    contexts.push({
+      id,
+      syntaxId: mainCtx.syntaxId,
+      name: key,
+      metaScope: [...rootScopes, ...mainCtx.metaScope],
+      metaContentScope: [...mainCtx.metaContentScope],
+      metaIncludePrototype: mainCtx.metaIncludePrototype,
+      clearScopes: mainCtx.clearScopes,
+      patterns: [{ kind: "include", target: mainId, applyPrototype: false }],
+    });
+    return id;
+  }
+
   function compileAnonymousContext(
     resolved: ResolvedSyntax,
     syntaxId: SyntaxId,
@@ -436,10 +468,15 @@ export function compileEngine(options: CompileEngineOptions): CompiledEngine {
     target: RawContextTarget,
     diag: string,
   ): ContextId[] | null {
+    const resolveTargetRef = (ref: { targetPath: string; targetCtx: string }): ContextId =>
+      ref.targetPath != resolved.path && ref.targetCtx == "main"
+        ? compileExternalMainContext(ref.targetPath)
+        : compileNamedContext(ref.targetPath, ref.targetCtx);
+
     if (typeof target == "string") {
       const ref = resolveRefString(resolved.path, target);
       if (ref == null) return null;
-      return [compileNamedContext(ref.targetPath, ref.targetCtx)];
+      return [resolveTargetRef(ref)];
     }
 
     if (Array.isArray(target)) {
@@ -454,7 +491,7 @@ export function compileEngine(options: CompileEngineOptions): CompiledEngine {
           if (typeof entry == "string") {
             const ref = resolveRefString(resolved.path, entry);
             if (ref == null) return null;
-            result.push(compileNamedContext(ref.targetPath, ref.targetCtx));
+            result.push(resolveTargetRef(ref));
           } else if (Array.isArray(entry)) {
             result.push(
               compileAnonymousContext(
@@ -753,6 +790,7 @@ export function compileEngine(options: CompileEngineOptions): CompiledEngine {
     }
   }
 
+  const hasNonV2 = syntaxVersions.some((v) => v != 2);
   const rawEngine: CompiledEngine = {
     formatVersion: 2,
     syntaxVersion: 2,
@@ -761,6 +799,7 @@ export function compileEngine(options: CompileEngineOptions): CompiledEngine {
     regexes: regexPool.regexes,
     prototypes,
     syntaxRootScopes,
+    syntaxVersions: hasNonV2 ? syntaxVersions : undefined,
     languages,
     symbolRules: compiledRules.length > 0 ? compiledRules : undefined,
     flattened: false,
@@ -795,6 +834,7 @@ export function compileSyntax(options: CompileSyntaxOptions): CompiledHighlighte
     regexes: engine.regexes,
     prototypes: engine.prototypes,
     syntaxRootScopes: engine.syntaxRootScopes,
+    syntaxVersions: engine.syntaxVersions,
     flattened: engine.flattened,
   };
 }

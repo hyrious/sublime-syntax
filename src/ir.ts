@@ -23,6 +23,8 @@ export interface CompiledHighlighter {
   readonly prototypes: readonly number[];
   // Maps syntaxId to its top-level root scope IDs.
   readonly syntaxRootScopes: readonly (readonly ScopeId[])[];
+  // Optional per-syntax version (1 or 2); omitted when all syntaxes are version 2.
+  readonly syntaxVersions?: readonly number[];
   // True when all `include` patterns have already been flattened at compile time.
   readonly flattened?: boolean;
 }
@@ -68,6 +70,7 @@ export interface CompiledEngine {
   readonly regexes: readonly CompiledRegex[];
   readonly prototypes: readonly number[];
   readonly syntaxRootScopes: readonly (readonly ScopeId[])[];
+  readonly syntaxVersions?: readonly number[];
   readonly languages: readonly CompiledLanguage[];
   readonly symbolRules?: readonly CompiledSymbolRule[];
   readonly flattened?: boolean;

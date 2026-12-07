@@ -268,6 +268,9 @@ export function emitEngineModule(
     `l:${JSON.stringify(packedLanguages)}`,
   ];
 
+  if (engine.syntaxVersions != null) {
+    fields.push(`sv:${JSON.stringify(engine.syntaxVersions)}`);
+  }
   if (includeIndex && engine.symbolRules != null && engine.symbolRules.length > 0) {
     fields.push(`srul:[${engine.symbolRules.map(emitSymbolRule).join(",")}]`);
   }

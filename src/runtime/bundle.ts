@@ -97,6 +97,7 @@ export interface PackedEngineData {
   readonly r: readonly RuntimeRegexEntry[];
   readonly p: readonly number[];
   readonly sr: readonly (readonly ScopeId[])[];
+  readonly sv?: readonly number[];
   readonly c: readonly PackedContext[];
   readonly l: readonly PackedLanguage[];
   readonly srul?: readonly PackedSymbolRule[];
@@ -350,6 +351,7 @@ export function createEngine(input: CompiledEngine | PackedEngineData): SyntaxEn
   let regexes: readonly RuntimeRegexEntry[];
   let prototypes: readonly number[];
   let syntaxRootScopes: readonly (readonly ScopeId[])[];
+  let syntaxVersions: readonly number[] | undefined;
   let languages: CompiledLanguage[];
   let symbolRules: SymbolRule[];
   let flattened: boolean;
@@ -359,6 +361,7 @@ export function createEngine(input: CompiledEngine | PackedEngineData): SyntaxEn
     regexes = input.r;
     prototypes = input.p;
     syntaxRootScopes = input.sr;
+    syntaxVersions = input.sv;
     flattened = input.f === 1;
     contexts = input.c.map((pc, id) => {
       const ms = pc[3];
@@ -394,6 +397,7 @@ export function createEngine(input: CompiledEngine | PackedEngineData): SyntaxEn
     regexes = input.regexes;
     prototypes = input.prototypes;
     syntaxRootScopes = input.syntaxRootScopes;
+    syntaxVersions = input.syntaxVersions;
     languages = input.languages as CompiledLanguage[];
     symbolRules = hydrateCompiledRules(input.symbolRules);
     flattened = Boolean(input.flattened);
@@ -509,6 +513,7 @@ export function createEngine(input: CompiledEngine | PackedEngineData): SyntaxEn
         regexes: [],
         prototypes,
         syntaxRootScopes,
+        syntaxVersions,
         flattened,
       };
       hl = new RuntimeHighlighter(ir, getShared());

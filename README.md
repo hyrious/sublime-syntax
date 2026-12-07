@@ -1,9 +1,13 @@
-# @hyrious/sublime-syntax
+<h1>
+  <img align="right" alt="100% AI-generated" src="https://img.shields.io/badge/100%25%20AI--generated-000000?style=flat-square">
+  @hyrious/sublime-syntax
+</h1>
 
-JavaScript / TypeScript syntax highlighter, symbol indexer, and AOT compiler for [Sublime Text `.sublime-syntax` (v2)](https://www.sublimetext.com/docs/syntax.html) definitions — pure JS, zero WASM, zero runtime dependencies.
+JavaScript / TypeScript syntax highlighter, symbol indexer, and AOT compiler for [Sublime Text `.sublime-syntax` (v2)](https://www.sublimetext.com/docs/syntax.html) definitions (with partial v1 compatibility) — pure JS, zero WASM, zero runtime dependencies.
 
-> [!NOTE]
-> Code in this project does not reflect the real implementation in Sublime Text.
+> [!IMPORTANT]
+> Code in this project does not reflect the real implementation in Sublime Text.\
+> **Not published**, use at your own risk.
 
 ## Entrypoints
 
@@ -92,6 +96,9 @@ npx sublime-syntax compile path/to/Packages/Go path/to/Packages/JSON --strip-nam
 
 # Rebuild the bundled official core languages (cached under .cache/sublimehq-packages)
 npm run build:packages
+
+# Run all 47 official sublimehq/Packages syntax tests for the 23 built-in languages (reuses .cache)
+npm run test:packages
 ```
 
 ```ts
