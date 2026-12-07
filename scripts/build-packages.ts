@@ -171,7 +171,7 @@ function main(): void {
 
   const emitted = emitEngineModule(engine, {
     format: "esm",
-    runtimeImport: "../runtime/index.ts",
+    runtimeImport: "../core.ts",
     features: ["highlight", "index"],
     emitDts: true,
   });

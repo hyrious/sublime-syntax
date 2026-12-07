@@ -1,11 +1,16 @@
-// Zero-dependency slim runtime entrypoint (`@hyrious/sublime-syntax/runtime`).
-// Consumes precompiled `CompiledEngine` or `PackedEngineData` modules emitted by the compiler.
+// Zero-dependency slim core entrypoint (`@hyrious/sublime-syntax/core`).
+// Includes the runtime state machine, multi-language engine loader, theme/HTML/ANSI renderers,
+// scope selector, and symbol indexer — zero external deps, no prebuilt languages.
 
-export type * from "../ir.ts";
+export type * from "./ir.ts";
 export {
   createEngine,
+  createProjectIndexFor,
+  extractSymbolsFromCodeFor,
+  indexFilesFor,
   type EngineExtractOptions,
   type EngineSymbolIndex,
+  type ExtractCodeSymbolsOptions,
   type LanguageQuery,
   type PackedAction,
   type PackedCapture,
@@ -16,8 +21,10 @@ export {
   type PackedSelectorAst,
   type PackedSymbolRule,
   type PackedTransformation,
+  type ProjectIndexOptions,
+  type ProjectSymbolIndex,
   type SyntaxEngine,
-} from "./bundle.ts";
+} from "./runtime/bundle.ts";
 export {
   applyScopeEvents,
   buildSharedRuntimeResources,
@@ -37,13 +44,16 @@ export {
   type SharedRuntimeResources,
   type Token,
   type TokenizeLineResult,
-} from "./engine.ts";
-export { RegexRunner, type RegexMatch, type RuntimeRegexEntry } from "./regex.ts";
+} from "./runtime/engine.ts";
+export { RegexRunner, type RegexMatch, type RuntimeRegexEntry } from "./runtime/regex.ts";
 export {
+  CompiledScopeSelector,
   createSelectorFromAst,
   evalSelectorScore,
+  parseSelector,
+  parseSelectorAst,
   type ScopeSelector,
-} from "../selector/eval.ts";
+} from "./selector/index.ts";
 export {
   createSymbolIndex,
   extractSymbols,
@@ -55,7 +65,7 @@ export {
   type SymbolIndexStats,
   type SymbolRule,
   type SymbolTransformation,
-} from "../indexer/index.ts";
+} from "./indexer/index.ts";
 export {
   compileTheme,
   extendTheme,
@@ -66,8 +76,8 @@ export {
   type ThemeMap,
   type ThemeRule,
   type ThemeStyle,
-} from "../theme/index.ts";
-export { mariana } from "../theme/mariana.ts";
+} from "./theme/index.ts";
+export { mariana } from "./theme/mariana.ts";
 export {
   renderCodeToAnsi,
   renderCodeToHtml,
@@ -75,4 +85,4 @@ export {
   type CodeToHtmlOptions,
   type HighlightOptions,
   type ThemedToken,
-} from "../render/index.ts";
+} from "./render/index.ts";

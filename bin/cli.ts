@@ -18,7 +18,7 @@ Inputs:
 Options:
   -o, --out <file>         Output file path (.js, .mjs, or .json)
   --format <esm|json>      Output format (default: inferred from -o extension)
-  --runtime <specifier>    Runtime import specifier for ESM (default: @hyrious/sublime-syntax/runtime)
+  --runtime <specifier>    Core runtime import specifier for ESM (default: @hyrious/sublime-syntax/core)
   --features <list>        Comma-separated features: highlight,index (default: highlight,index)
   --dts                    Also emit a .d.ts declaration file alongside ESM output
   --entry <path>           Explicit entry syntax path (repeatable; defaults to all non-hidden syntaxes)

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { parseSelector } from "../src";
+import { parseSelector } from "../src/core.ts";
 
 describe("Scope Selector", () => {
   it("matches exact and dot-prefix atoms without partial segment collisions", () => {

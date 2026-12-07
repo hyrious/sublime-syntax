@@ -1,4 +1,4 @@
-import { codeToHtml } from "../src/prebuilt/index.ts";
+import { codeToHtml } from "../src/index.ts";
 
 const tsCode = `export async function fetchUser(id: number) {
   const res = await fetch(\`/api/users/\${id}\`);

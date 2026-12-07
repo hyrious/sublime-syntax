@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { compileSyntax, createHighlighter } from "../src";
+import { compileSyntax } from "../src/compiler/index.ts";
+import { createHighlighter } from "../src/core.ts";
 
 function highlightText(
   files: Record<string, string>,

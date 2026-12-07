@@ -1,5 +1,4 @@
-import type { SymbolEntry } from "../src/index.ts";
-import { indexFiles } from "../src/prebuilt/index.ts";
+import { indexFiles, type SymbolEntry } from "../src/index.ts";
 
 // Multi-language project files (languages are auto-routed by filename / first line)
 const projectFiles: Record<string, string> = {

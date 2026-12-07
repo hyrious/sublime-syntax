@@ -1,12 +1,12 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
+import { compileSyntax } from "../src/compiler/index.ts";
 import {
-  compileSyntax,
   createHighlighter,
   createSymbolIndex,
   parseSelector,
-} from "../src";
+} from "../src/core.ts";
 import { runSyntaxTest } from "./syntax-test-runner";
 
 const fixturesDir = resolve(__dirname, "fixtures/packages");

@@ -267,6 +267,83 @@ function extractFirstLine(content: string): string {
   return nl == -1 ? content : content.slice(0, nl);
 }
 
+export interface ExtractCodeSymbolsOptions extends IndexFileOptions {
+  readonly lang?: string | LanguageQuery;
+  readonly filename?: string;
+  readonly rules?: readonly SymbolRule[];
+}
+
+export interface ProjectIndexOptions {
+  readonly rules?: readonly SymbolRule[];
+}
+
+export interface ProjectSymbolIndex {
+  add(file: string, content: string, options?: EngineExtractOptions): SymbolEntry[];
+  addFiles(files: Readonly<Record<string, string>>, options?: EngineExtractOptions): SymbolEntry[];
+  remove(file: string): void;
+  lookup(symbol: string): readonly SymbolEntry[];
+  recordSelection(symbol: string): void;
+  search(query: string, limit?: number): readonly SymbolEntry[];
+  stats(): SymbolIndexStats;
+}
+
+export function extractSymbolsFromCodeFor(
+  engine: SyntaxEngine,
+  code: string,
+  options: ExtractCodeSymbolsOptions = {},
+): SymbolEntry[] {
+  const file =
+    options.filename ?? (typeof options.lang === "string" ? `snippet.${options.lang}` : "snippet");
+  return engine.extractSymbols(file, code, {
+    lang: options.lang,
+    rules: options.rules,
+    maxLineLength: options.maxLineLength,
+  });
+}
+
+export function createProjectIndexFor(
+  engine: SyntaxEngine,
+  options: ProjectIndexOptions = {},
+): ProjectSymbolIndex {
+  const inner = engine.createSymbolIndex();
+  const defaultRules = options.rules;
+
+  const mergeOpts = (opts?: EngineExtractOptions): EngineExtractOptions | undefined => {
+    if (defaultRules == null) return opts;
+    return { ...opts, rules: opts?.rules ?? defaultRules };
+  };
+
+  return {
+    add(file: string, content: string, opts?: EngineExtractOptions): SymbolEntry[] {
+      return inner.indexFile(file, content, mergeOpts(opts));
+    },
+    addFiles(files: Readonly<Record<string, string>>, opts?: EngineExtractOptions): SymbolEntry[] {
+      const all: SymbolEntry[] = [];
+      for (const [file, content] of Object.entries(files)) {
+        all.push(...inner.indexFile(file, content, mergeOpts(opts)));
+      }
+      return all;
+    },
+    remove(file: string): void {
+      inner.removeFile(file);
+    },
+    lookup: (symbol) => inner.lookup(symbol),
+    recordSelection: (symbol) => inner.recordSelection(symbol),
+    search: (query, limit) => inner.search(query, limit),
+    stats: () => inner.stats(),
+  };
+}
+
+export function indexFilesFor(
+  engine: SyntaxEngine,
+  files: Readonly<Record<string, string>>,
+  options?: ProjectIndexOptions,
+): ProjectSymbolIndex {
+  const index = createProjectIndexFor(engine, options);
+  index.addFiles(files);
+  return index;
+}
+
 export function createEngine(input: CompiledEngine | PackedEngineData): SyntaxEngine {
   let scopes: readonly string[];
   let contexts: CompiledContext[];

@@ -1,4 +1,4 @@
-import { codeToAnsi, extendTheme, mariana } from "../src/prebuilt/index.ts";
+import { codeToAnsi, extendTheme, mariana } from "../src/index.ts";
 
 const SAMPLES: { title: string; lang: string; code: string; custom?: boolean }[] = [
   {

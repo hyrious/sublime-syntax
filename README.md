@@ -5,14 +5,22 @@ JavaScript / TypeScript syntax highlighter, symbol indexer, and AOT compiler for
 > [!NOTE]
 > Code in this project does not reflect the real implementation in Sublime Text.
 
+## Entrypoints
+
+| Subpath | Purpose | Runtime Deps |
+| --- | --- | --- |
+| `@hyrious/sublime-syntax` | **Batteries-included default** — 23 precompiled official core languages + Mariana theme + `codeToHtml` / `codeToAnsi` / `indexFiles` | Zero compiler deps |
+| `@hyrious/sublime-syntax/core` | **Slim zero-dependency core** — runtime engine, HTML/ANSI renderers, themes, selector, indexer (for custom AOT bundles) | **0 external deps** |
+| `@hyrious/sublime-syntax/compiler` | **AOT compiler** — YAML loader, Oniguruma transpiler, optimizer, ESM/JSON codegen | `yaml`, `oniguruma-to-es` |
+
 ## Usage
 
 ### Highlighting (`codeToHtml` / `codeToAnsi` / `codeToTokens`)
 
-Import from `@hyrious/sublime-syntax/prebuilt` to get the precompiled bundle of official `sublimehq/Packages` core languages (`typescript`, `tsx`, `javascript`, `jsx`, `go`, `python`, `json`, `html`, `css`, `xml`, `toml`, `sql`, `c`, etc.) and the built-in **Mariana** color scheme (zero compiler deps):
+Comes with 23 precompiled official `sublimehq/Packages` languages (`typescript`, `tsx`, `javascript`, `jsx`, `go`, `python`, `json`, `html`, `css`, `xml`, `toml`, `sql`, `c`, etc.) and a built-in **Mariana** color scheme:
 
 ```ts
-import { codeToAnsi, codeToHtml, codeToTokens } from "@hyrious/sublime-syntax/prebuilt";
+import { codeToAnsi, codeToHtml, codeToTokens } from "@hyrious/sublime-syntax";
 
 const code = `function greet(name: string) {
   return "Hello, " + name;
@@ -28,7 +36,7 @@ const tokens = codeToTokens(code, { lang: "ts" });
 Pass a simple `selector -> CSS class` or `selector -> #color` map, or extend `mariana`:
 
 ```ts
-import { codeToHtml, extendTheme, mariana } from "@hyrious/sublime-syntax/prebuilt";
+import { codeToHtml, extendTheme, mariana } from "@hyrious/sublime-syntax";
 
 // Class-based output (no inline styles)
 const classHtml = codeToHtml(`def add(a, b):\n    return a + b`, {
@@ -53,11 +61,7 @@ const myTheme = extendTheme(mariana, {
 Zero-AST symbol extraction and fuzzy search powered by Sublime Text scopes and `.tmPreferences`:
 
 ```ts
-import {
-  createProjectIndex,
-  extractSymbolsFromCode,
-  indexFiles,
-} from "@hyrious/sublime-syntax/prebuilt";
+import { createProjectIndex, extractSymbolsFromCode, indexFiles } from "@hyrious/sublime-syntax";
 
 // One-liner multi-file index (auto-routes languages by filename / first line)
 const index = indexFiles({
@@ -78,43 +82,24 @@ project.remove("src/util.ts");
 const symbols = extractSymbolsFromCode("func Build() {}", { lang: "go" });
 ```
 
-### Zero-Dependency Runtime & Prebuilt Engine
+### Custom AOT Bundles (`@hyrious/sublime-syntax/compiler` + `@hyrious/sublime-syntax/core`)
 
-If you want to avoid pulling in compile-time dependencies (`yaml`, `oniguruma-to-es`) in your app bundle, import directly from `@hyrious/sublime-syntax/prebuilt` and `@hyrious/sublime-syntax/runtime`:
-
-```ts
-import engine, { tokenizeDocument, createSymbolIndex } from "@hyrious/sublime-syntax/prebuilt";
-import { renderCodeToHtml, renderCodeToAnsi, mariana } from "@hyrious/sublime-syntax/runtime";
-
-// Highlighting with zero compiler dependencies
-const html = renderCodeToHtml(engine, `const x: number = 42;`, { lang: "ts", theme: mariana });
-const ansi = renderCodeToAnsi(engine, `func main() {}`, { lang: "go" });
-
-// Direct tokenization & indexing
-const tokens = tokenizeDocument("app.ts", "export const a = 1;\n");
-const index = createSymbolIndex();
-index.indexFile("app.ts", "export function hello() {}");
-index.search("hlo");
-```
-
-Available package subpaths:
-
-- `@hyrious/sublime-syntax` — core runtime + compiler + theme + renderer (lightweight; does **not** load the prebuilt language bundle)
-- `@hyrious/sublime-syntax/prebuilt` — batteries-included precompiled official core languages + `codeToHtml` / `codeToAnsi` / `indexFiles` (zero compiler deps)
-- `@hyrious/sublime-syntax/runtime` — zero-dependency slim runtime (`createEngine`, `renderCodeToHtml`, `renderCodeToAnsi`, `mariana`, indexer)
-- `@hyrious/sublime-syntax/compiler` — AOT compiler & code generator (`compileEngine`, `emitEngineModule`, `optimizeEngine`)
-
-### AOT Compiler & CLI
-
-Compile any subset of `.sublime-syntax` and `.tmPreferences` files into a compact, shared-pool ESM or JSON engine that only depends on the zero-dependency `@hyrious/sublime-syntax/runtime`:
+If you only need a few languages (e.g. Go + JSON + TypeScript, ~19 kB gzip), compile a custom AOT engine with the CLI or compiler API. The emitted ESM module only imports `@hyrious/sublime-syntax/core` (0 external deps) and exports the **exact same** `codeToHtml` / `codeToAnsi` / `indexFiles` API as the main package:
 
 ```bash
-# Compile custom language directories into a prebuilt ESM engine + .d.ts
-npm run compile -- path/to/Packages/Go path/to/Packages/JSON --strip-names --dts -o dist/my-engine.mjs
+# Compile custom language directories into a standalone ESM engine + .d.ts
+npx sublime-syntax compile path/to/Packages/Go path/to/Packages/JSON --strip-names --dts -o ./my-engine.mjs
 
 # Rebuild the bundled official core languages (cached under .cache/sublimehq-packages)
 npm run build:packages
 ```
+
+```ts
+// Swap from the default 23-language bundle to your custom AOT bundle in one line:
+import { codeToHtml, indexFiles } from "./my-engine.mjs";
+```
+
+Programmatic compiler API:
 
 ```ts
 import { compileEngine, emitEngineModule } from "@hyrious/sublime-syntax/compiler";
@@ -124,6 +109,16 @@ const compiled = compileEngine({
   preferences: { "Packages/Go/Symbol List.tmPreferences": goPrefXml },
 });
 const { code, dts } = emitEngineModule(compiled, { emitDts: true });
+```
+
+## Examples
+
+Runnable scripts in [`examples/`](./examples):
+
+```bash
+node examples/code-to-ansi.ts
+node examples/code-to-html.ts
+node examples/index-files.ts
 ```
 
 ## Docs

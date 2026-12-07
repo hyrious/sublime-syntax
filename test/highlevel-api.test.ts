@@ -4,16 +4,15 @@ import {
   codeToHtml,
   codeToTokens,
   createProjectIndex,
+  engine,
   extendTheme,
   extractSymbolsFromCode,
-  getDefaultEngine,
   indexFiles,
   mariana,
-} from "../src/prebuilt/index.ts";
+} from "../src/index.ts";
 
 describe("High-level Shiki-like & Indexer APIs (prebuilt core engine)", () => {
   it("loads prebuilt official core languages", () => {
-    const engine = getDefaultEngine();
     const ids = engine.languages.map((l) => l.id);
     expect(ids).toContain("typescript");
     expect(ids).toContain("javascript");

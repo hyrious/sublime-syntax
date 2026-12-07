@@ -1,17 +1,16 @@
+import { compileSyntax, parseTmPreferences } from "./src/compiler/index.ts";
 import {
   applyScopeEvents,
-  compileSyntax,
   createHighlighter,
   createSymbolIndex,
   parseSelector,
-  parseTmPreferences,
   type Highlighter,
   type LineHighlightEntry,
   type PositionInspection,
   type ScopeSelector,
   type SymbolEntry,
   type SymbolRule,
-} from "./src/index.ts";
+} from "./src/core.ts";
 
 import goSyntaxRaw from "./test/fixtures/packages/Go/Go.sublime-syntax?raw";
 import jsonSyntaxRaw from "./test/fixtures/packages/JSON/JSON.sublime-syntax?raw";

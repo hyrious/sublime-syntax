@@ -1,4 +1,4 @@
-import { parseSelector, type Highlighter, type Token } from "../src";
+import { parseSelector, type Highlighter, type Token } from "../src/core.ts";
 
 export interface SyntaxTestFailure {
   assertionLine: number;

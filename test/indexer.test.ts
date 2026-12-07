@@ -1,13 +1,15 @@
 import { describe, expect, it } from "vitest";
 import {
   compileSyntax,
+  parseSymbolTransformations,
+  parseTmPreferences,
+} from "../src/compiler/index.ts";
+import {
   createHighlighter,
   createSymbolIndex,
   fuzzyMatchScore,
   parseSelector,
-  parseSymbolTransformations,
-  parseTmPreferences,
-} from "../src";
+} from "../src/core.ts";
 
 const GO_MINI_SYNTAX = `
 %YAML 1.2

@@ -20,3 +20,9 @@ export {
 } from "./loader.ts";
 export { optimizeEngine, type OptimizeEngineOptions } from "./optimize.ts";
 export { RegexPool, type RegexTranspileOptions } from "./regex.ts";
+export {
+  compileTmPreferences,
+  parseSymbolTransformations,
+  parseSymbolTransformationSpecs,
+  parseTmPreferences,
+} from "../indexer/preferences.ts";

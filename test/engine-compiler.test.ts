@@ -4,16 +4,12 @@ import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { describe, expect, it } from "vitest";
 import { runCli } from "../bin/cli.ts";
-import {
-  compileEngine,
-  createEngine,
-  emitEngineModule,
-  type SyntaxEngine,
-} from "../src/index.ts";
+import { compileEngine, emitEngineModule } from "../src/compiler/index.ts";
+import { createEngine, type SyntaxEngine } from "../src/core.ts";
 import { runSyntaxTest } from "./syntax-test-runner.ts";
 
 const fixturesDir = resolve(__dirname, "fixtures/packages");
-const runtimeAbsPath = resolve(__dirname, "../src/runtime/index.ts");
+const runtimeAbsPath = resolve(__dirname, "../src/core.ts");
 
 const MINI_GO = `%YAML 1.2
 ---
@@ -190,11 +186,12 @@ describe("Multi-language AOT Engine Compiler", () => {
       emitDts: true,
     });
 
-    expect(emitted.code).toContain("import { createEngine } from");
+    expect(emitted.code).toContain("import { createEngine,");
     // Native regex literals should be emitted directly, not as `new RegExp(...)`.
     expect(emitted.code).not.toContain("new RegExp(");
     expect(emitted.dts).toContain("export declare const engine: SyntaxEngine;");
-    expect(emitted.dts).toContain("export declare function extractSymbols(");
+    expect(emitted.dts).toContain("export declare function codeToHtml(");
+    expect(emitted.dts).toContain("export declare function indexFiles(");
 
     const tmpDir = mkdtempSync(join(tmpdir(), "sublime-syntax-test-"));
     try {
@@ -203,12 +200,14 @@ describe("Multi-language AOT Engine Compiler", () => {
       const mod = (await import(pathToFileURL(modPath).href)) as {
         default: SyntaxEngine;
         engine: SyntaxEngine;
+        codeToHtml: (code: string, opts: { lang: string }) => string;
         extractSymbols: SyntaxEngine["extractSymbols"];
         tokenizeDocument: SyntaxEngine["tokenizeDocument"];
       };
 
       const symbols = mod.extractSymbols("app.go", "func ServeHTTP() {}\n");
       expect(symbols.map((s) => s.name)).toEqual(["ServeHTTP"]);
+      expect(mod.codeToHtml("func ServeHTTP() {}", { lang: "go" })).toContain("color:#6699cc");
 
       const tokens = mod.tokenizeDocument("script.sh", "#!/bin/zsh\necho hi\n");
       const line1Scopes = tokens[1].flatMap((t) => t.scopes.map((id) => mod.engine.scopes[id]));

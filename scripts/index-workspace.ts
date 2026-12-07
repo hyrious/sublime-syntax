@@ -1,14 +1,13 @@
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { extname, join, relative, resolve } from "node:path";
+import { compileSyntax, parseTmPreferences } from "../src/compiler/index.ts";
 import {
-  compileSyntax,
   createHighlighter,
   createSymbolIndex,
   parseSelector,
-  parseTmPreferences,
   type Highlighter,
   type SymbolRule,
-} from "../src/index.ts";
+} from "../src/core.ts";
 
 const MD_SYNTAX = `
 %YAML 1.2

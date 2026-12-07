@@ -18,17 +18,13 @@
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
     },
-    "./runtime": {
-      "types": "./dist/runtime/index.d.ts",
-      "import": "./dist/runtime/index.js"
+    "./core": {
+      "types": "./dist/core.d.ts",
+      "import": "./dist/core.js"
     },
     "./compiler": {
       "types": "./dist/compiler/index.d.ts",
       "import": "./dist/compiler/index.js"
-    },
-    "./prebuilt": {
-      "types": "./dist/prebuilt/index.d.ts",
-      "import": "./dist/prebuilt/index.js"
     }
   },
   "bin": {

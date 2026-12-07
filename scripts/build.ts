@@ -21,7 +21,7 @@ const prebuiltDistDir = resolve(DIST, "prebuilt");
 mkdirSync(prebuiltDistDir, { recursive: true });
 
 const rewriteTsExt = (code: string) =>
-  code.replace(/(["'])\.\.\/runtime\/index\.ts\1/g, '$1../runtime/index.js$1');
+  code.replace(/(["'])\.\.\/core\.ts\1/g, '$1../core.js$1');
 
 writeFileSync(
   resolve(prebuiltDistDir, "engine.js"),

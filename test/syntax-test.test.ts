@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { compileSyntax, createHighlighter } from "../src";
+import { compileSyntax } from "../src/compiler/index.ts";
+import { createHighlighter } from "../src/core.ts";
 import { runSyntaxTest } from "./syntax-test-runner";
 
 const JSON_SYNTAX = `
