@@ -3,6 +3,10 @@ import { parseSelector, parseSelectorAst } from "../selector/index.ts";
 import type { SymbolRule, SymbolTransformation } from "./index.ts";
 
 function unescapeXml(text: string): string {
+  const cdata = text.trim();
+  if (cdata.startsWith("<![CDATA[") && cdata.endsWith("]]>")) {
+    return cdata.slice(9, -3);
+  }
   return text
     .replace(/&lt;/g, "<")
     .replace(/&gt;/g, ">")

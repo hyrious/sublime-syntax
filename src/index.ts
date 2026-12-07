@@ -82,3 +82,35 @@ export {
   compileTmPreferences,
   parseSymbolTransformationSpecs,
 } from "./indexer/preferences.ts";
+export {
+  compileTheme,
+  extendTheme,
+  isCompiledTheme,
+  type ColorScheme,
+  type CompiledTheme,
+  type ThemeInput,
+  type ThemeMap,
+  type ThemeRule,
+  type ThemeStyle,
+} from "./theme/index.ts";
+export { mariana } from "./theme/mariana.ts";
+export {
+  renderCodeToAnsi,
+  renderCodeToHtml,
+  renderCodeToTokens,
+  type CodeToHtmlOptions,
+  type HighlightOptions,
+  type ThemedToken,
+} from "./render/index.ts";
+export {
+  codeToAnsi,
+  codeToHtml,
+  codeToTokens,
+  createProjectIndex,
+  extractSymbolsFromCode,
+  getDefaultEngine,
+  indexFiles,
+  type ExtractCodeSymbolsOptions,
+  type ProjectIndexOptions,
+  type ProjectSymbolIndex,
+} from "./highlevel.ts";

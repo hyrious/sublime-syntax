@@ -15,7 +15,8 @@
   "exports": {
     ".": "./src/index.ts",
     "./runtime": "./src/runtime/index.ts",
-    "./compiler": "./src/compiler/index.ts"
+    "./compiler": "./src/compiler/index.ts",
+    "./prebuilt": "./src/prebuilt/engine.js"
   },
   "bin": {
     "sublime-syntax": "./bin/cli.ts"
@@ -27,6 +28,7 @@
   "scripts": {
     "dev": "vite",
     "build": "vite build",
+    "build:packages": "node scripts/build-packages.ts",
     "compile": "node bin/cli.ts",
     "index": "node scripts/index-workspace.ts",
     "test": "vitest run",

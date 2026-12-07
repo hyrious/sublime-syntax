@@ -56,3 +56,23 @@ export {
   type SymbolRule,
   type SymbolTransformation,
 } from "../indexer/index.ts";
+export {
+  compileTheme,
+  extendTheme,
+  isCompiledTheme,
+  type ColorScheme,
+  type CompiledTheme,
+  type ThemeInput,
+  type ThemeMap,
+  type ThemeRule,
+  type ThemeStyle,
+} from "../theme/index.ts";
+export { mariana } from "../theme/mariana.ts";
+export {
+  renderCodeToAnsi,
+  renderCodeToHtml,
+  renderCodeToTokens,
+  type CodeToHtmlOptions,
+  type HighlightOptions,
+  type ThemedToken,
+} from "../render/index.ts";
