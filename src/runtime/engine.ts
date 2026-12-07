@@ -140,6 +140,19 @@ interface ActiveCapture {
 const MAX_STACK_DEPTH = 128;
 const MAX_ZERO_WIDTH_STEPS = 64;
 const MAX_BRANCH_REWIND_LINES = 128;
+const MAX_BRANCH_REWINDS_PER_LINE = 256;
+
+// Drop live branch points anchored at the current (line, cursor) when escaping a zero-width
+// cycle via forced `cursor++`, so a subsequent `fail` cannot rewind back into the stuck cycle.
+function pruneSameCursorBranchPoints(state: ParserState, cursor: number): void {
+  const bps = state.branchPoints;
+  for (let i = bps.length - 1; i >= 0; i--) {
+    const bp = bps[i];
+    if (bp.line == state.line && (bp.cursor == cursor || bp.match.start == cursor)) {
+      bps.splice(i, 1);
+    }
+  }
+}
 
 function cloneState(state: ParserState): ParserState {
   return {
@@ -701,6 +714,7 @@ export class RuntimeHighlighter implements Highlighter {
     let zeroWidthSteps = 0;
     let zeroWidthPushDepth = -1;
     let zeroWidthPushCursor = -1;
+    let lineBranchRewinds = 0;
     let skippedAtCursor = -1;
     let skippedPatterns: MatchPattern[] | null = null;
     if (resume?.skipPattern != null) {
@@ -866,6 +880,7 @@ export class RuntimeHighlighter implements Highlighter {
         if (earliestEscapeMatch.end == cursor) {
           zeroWidthSteps++;
           if (zeroWidthSteps > MAX_ZERO_WIDTH_STEPS) {
+            pruneSameCursorBranchPoints(state, cursor);
             cursor++;
             zeroWidthSteps = 0;
           }
@@ -896,8 +911,11 @@ export class RuntimeHighlighter implements Highlighter {
       // If a zero-width push/pop cycle is stuck at the same cursor, consume 1 char inside
       // the pushed context before popping so its meta_scope covers the offending character.
       if (end == cursor && action?.kind == "pop" && zeroWidthSteps >= MAX_ZERO_WIDTH_STEPS) {
+        pruneSameCursorBranchPoints(state, cursor);
         cursor++;
         zeroWidthSteps = 0;
+        zeroWidthPushDepth = -1;
+        zeroWidthPushCursor = -1;
         continue;
       }
 
@@ -1298,7 +1316,11 @@ export class RuntimeHighlighter implements Highlighter {
         if (bpIdx != -1) {
           const bp = state.branchPoints[bpIdx];
           const lineDist = state.line - bp.line;
-          if (bp.nextAlternative < bp.alternatives.length && lineDist <= MAX_BRANCH_REWIND_LINES) {
+          const sameLine = bp.line == state.line;
+          const withinRewindBudget =
+            lineDist <= MAX_BRANCH_REWIND_LINES &&
+            (!sameLine || lineBranchRewinds < MAX_BRANCH_REWINDS_PER_LINE);
+          if (bp.nextAlternative < bp.alternatives.length && withinRewindBudget) {
             const nextAltId = bp.alternatives[bp.nextAlternative];
             const updatedBp: BranchPoint = {
               name: bp.name,
@@ -1341,7 +1363,8 @@ export class RuntimeHighlighter implements Highlighter {
             emitMatchScopes(restoredEvents, bp.pattern, bp.match);
             pushScopes(restoredState, restoredEvents, bp.cursor, nextCtx.metaContentScope);
 
-            if (bp.line == state.line) {
+            if (sameLine) {
+              lineBranchRewinds++;
               state = restoredState;
               events.length = 0;
               for (let j = 0; j < restoredEvents.length; j++) {
@@ -1372,7 +1395,7 @@ export class RuntimeHighlighter implements Highlighter {
                 },
               };
             }
-          } else if (lineDist <= MAX_BRANCH_REWIND_LINES) {
+          } else if (withinRewindBudget) {
             // All branch alternatives exhausted: rewind to before the branch match and
             // skip the failed branch pattern at `bp.match.start` so subsequent rules can match.
             const restoredState = cloneState(bp.stateSnapshot);
@@ -1381,7 +1404,8 @@ export class RuntimeHighlighter implements Highlighter {
             const restoredContextEvents =
               contextEvents != null ? (savedCtxPrefix?.slice() ?? []) : undefined;
 
-            if (bp.line == state.line) {
+            if (sameLine) {
+              lineBranchRewinds++;
               state = restoredState;
               events.length = 0;
               for (let j = 0; j < restoredEvents.length; j++) {
@@ -1418,6 +1442,8 @@ export class RuntimeHighlighter implements Highlighter {
                 },
               };
             }
+          } else {
+            state.branchPoints.splice(bpIdx, 1);
           }
         }
         emitMatchScopes(events, pattern, match);
@@ -1434,6 +1460,7 @@ export class RuntimeHighlighter implements Highlighter {
       if (end == cursor) {
         zeroWidthSteps++;
         if (zeroWidthSteps > MAX_ZERO_WIDTH_STEPS) {
+          pruneSameCursorBranchPoints(state, cursor);
           cursor++;
           zeroWidthSteps = 0;
           zeroWidthPushDepth = -1;

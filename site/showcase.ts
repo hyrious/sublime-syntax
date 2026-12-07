@@ -269,8 +269,7 @@ export function mountShowcase(
 
   function syncEditorToSample(): void {
     const sample = getActiveSample();
-    editor.setDoc(getCurrentCode());
-    editor.setHighlighter(getHighlighter(sample.lang) ?? null);
+    editor.setDocAndHighlighter(getCurrentCode(), getHighlighter(sample.lang) ?? null);
   }
 
   function applyTheme(): void {

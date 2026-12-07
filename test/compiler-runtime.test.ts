@@ -592,4 +592,54 @@ contexts:
       { text: ";", scopes: ["source.branch-edge"] },
     ]);
   });
+
+  it("terminates when a zero-width push/pop cycle contains a branch that fails after forced advance", () => {
+    const src = `%YAML 1.2
+---
+name: ZeroWidthBranchCycle
+scope: source.zw-branch
+version: 2
+contexts:
+  main:
+    - match: '\\['
+      push: tuple
+  tuple:
+    - match: '\\]'
+      pop: true
+    - match: '(?=\\S)'
+      push:
+        - elem-body
+        - maybe-label
+  maybe-label:
+    - match: ''
+      branch_point: label
+      branch:
+        - label-check
+        - imm-pop
+      pop: true
+  label-check:
+    - match: '[a-z]+'
+      scope: variable.label
+      set: label-colon
+    - match: '(?=\\S)'
+      pop: true
+  label-colon:
+    - match: ':'
+      pop: true
+    - match: '(?=\\S)'
+      fail: label
+  imm-pop:
+    - match: ''
+      pop: true
+  elem-body:
+    - match: '(?=\\S)'
+      pop: true
+`;
+    const ir = compileSyntax({ entry: "zw.sublime-syntax", files: { "zw.sublime-syntax": src } });
+    const hl = createHighlighter(ir);
+    const lines = ["[%r!]\n"];
+    const tokenized = hl.tokenizeDocument(lines);
+    expect(tokenized).toHaveLength(1);
+    expect(tokenized[0].length).toBeGreaterThan(0);
+  });
 });

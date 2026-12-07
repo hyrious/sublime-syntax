@@ -9,6 +9,8 @@ import regexSyntaxRaw from "../.cache/sublimehq-packages/Regular Expressions/Reg
 import rubySqlEmbedRaw from "../.cache/sublimehq-packages/Ruby/Embeddings/SQL (for Ruby).sublime-syntax?raw";
 import rubySymbolListRaw from "../.cache/sublimehq-packages/Ruby/Symbol List - Methods.tmPreferences?raw";
 import rubySyntaxRaw from "../.cache/sublimehq-packages/Ruby/Ruby.sublime-syntax?raw";
+import mysqlSyntaxRaw from "../.cache/sublimehq-packages/SQL/MySQL.sublime-syntax?raw";
+import sqlBasicSyntaxRaw from "../.cache/sublimehq-packages/SQL/SQL (basic).sublime-syntax?raw";
 import sqlSyntaxRaw from "../.cache/sublimehq-packages/SQL/SQL.sublime-syntax?raw";
 
 import { getHighlighter as getEditorHighlighter } from "../.cache/site/editor-engine.js";
@@ -112,6 +114,8 @@ const RUBY_FILES: Record<string, string> = {
   "Packages/Ruby/Ruby.sublime-syntax": rubySyntaxRaw,
   "Packages/Ruby/Embeddings/SQL (for Ruby).sublime-syntax": rubySqlEmbedRaw,
   "Packages/SQL/SQL.sublime-syntax": sqlSyntaxRaw,
+  "Packages/SQL/MySQL.sublime-syntax": mysqlSyntaxRaw,
+  "Packages/SQL/SQL (basic).sublime-syntax": sqlBasicSyntaxRaw,
   "Packages/Regular Expressions/RegExp.sublime-syntax": regexSyntaxRaw,
 };
 
@@ -441,7 +445,7 @@ export function mountPlayground(
     }
   }
 
-  function compileNow(): void {
+  function compileNow(nextSample?: string): void {
     try {
       const files: Record<string, string> = {
         ...activePreset.files,
@@ -456,10 +460,17 @@ export function mountPlayground(
       const hl: Highlighter = createHighlighter(compiled);
       errorEl.hidden = true;
       errorEl.textContent = "";
-      codeEditor.setHighlighter(hl);
+      if (nextSample !== undefined) {
+        codeEditor.setDocAndHighlighter(nextSample, hl);
+      } else {
+        codeEditor.setHighlighter(hl);
+      }
     } catch (err) {
       errorEl.hidden = false;
       errorEl.textContent = err instanceof Error ? err.message : String(err);
+      if (nextSample !== undefined) {
+        codeEditor.setDocAndHighlighter(nextSample, null);
+      }
     }
   }
 
@@ -473,8 +484,7 @@ export function mountPlayground(
     presetSelect.value = activePreset.id;
     syntaxEditor.setDoc(activePreset.files[activePreset.entry] ?? "");
     prefsEditor.setDoc(activePreset.tmPreferences);
-    codeEditor.setDoc(activePreset.sample);
-    compileNow();
+    compileNow(activePreset.sample);
   }
 
   leftTabsEl.addEventListener("click", (e) => {

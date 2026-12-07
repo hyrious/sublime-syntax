@@ -312,6 +312,7 @@ export interface SublimeEditorHandle {
   getDoc(): string;
   setDoc(next: string): void;
   setHighlighter(highlighter: Highlighter | null): void;
+  setDocAndHighlighter(next: string, highlighter: Highlighter | null): void;
   setTheme(theme: ThemeInput): void;
   jumpToLine(lineZeroBased: number): void;
   destroy(): void;
@@ -373,6 +374,15 @@ export function createSublimeEditor(options: CreateSublimeEditorOptions): Sublim
       view.dispatch({
         effects: setSublimeConfigEffect.of({ highlighter }),
       });
+    },
+    setDocAndHighlighter(next: string, highlighter: Highlighter | null) {
+      const changed = view.state.doc.toString() !== next;
+      suppressChange = true;
+      view.dispatch({
+        changes: changed ? { from: 0, to: view.state.doc.length, insert: next } : undefined,
+        effects: setSublimeConfigEffect.of({ highlighter }),
+      });
+      suppressChange = false;
     },
     setTheme(theme: ThemeInput) {
       view.dispatch({
