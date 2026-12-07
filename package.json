@@ -1,34 +1,48 @@
 {
   "name": "@hyrious/sublime-syntax",
   "type": "module",
+  "sideEffects": false,
   "version": "0.1.0",
   "description": "Sublime Text syntax highlighter in JavaScript",
   "author": "hyrious <hyrious@outlook.com>",
-  "license": "MIT",
+  "license": "Unlicense",
   "repository": "hyrious/sublime-syntax",
   "keywords": [
     "sublime",
     "syntax"
   ],
-  "main": "dist/index.js",
-  "types": "dist/index.d.ts",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
   "exports": {
-    ".": "./src/index.ts",
-    "./runtime": "./src/runtime/index.ts",
-    "./compiler": "./src/compiler/index.ts",
-    "./prebuilt": "./src/prebuilt/engine.js"
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./runtime": {
+      "types": "./dist/runtime/index.d.ts",
+      "import": "./dist/runtime/index.js"
+    },
+    "./compiler": {
+      "types": "./dist/compiler/index.d.ts",
+      "import": "./dist/compiler/index.js"
+    },
+    "./prebuilt": {
+      "types": "./dist/prebuilt/index.d.ts",
+      "import": "./dist/prebuilt/index.js"
+    }
   },
   "bin": {
-    "sublime-syntax": "./bin/cli.ts"
+    "sublime-syntax": "./dist/cli.js"
   },
   "files": [
-    "dist",
-    "bin"
+    "dist"
   ],
   "scripts": {
     "dev": "vite",
-    "build": "vite build",
+    "build": "node scripts/build.ts",
+    "build:demo": "vite build --outDir dist-demo",
     "build:packages": "node scripts/build-packages.ts",
+    "prepublishOnly": "npm run build",
     "compile": "node bin/cli.ts",
     "index": "node scripts/index-workspace.ts",
     "test": "vitest run",

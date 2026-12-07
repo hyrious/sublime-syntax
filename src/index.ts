@@ -102,15 +102,3 @@ export {
   type HighlightOptions,
   type ThemedToken,
 } from "./render/index.ts";
-export {
-  codeToAnsi,
-  codeToHtml,
-  codeToTokens,
-  createProjectIndex,
-  extractSymbolsFromCode,
-  getDefaultEngine,
-  indexFiles,
-  type ExtractCodeSymbolsOptions,
-  type ProjectIndexOptions,
-  type ProjectSymbolIndex,
-} from "./highlevel.ts";

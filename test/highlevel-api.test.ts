@@ -9,7 +9,7 @@ import {
   getDefaultEngine,
   indexFiles,
   mariana,
-} from "../src/index.ts";
+} from "../src/prebuilt/index.ts";
 
 describe("High-level Shiki-like & Indexer APIs (prebuilt core engine)", () => {
   it("loads prebuilt official core languages", () => {

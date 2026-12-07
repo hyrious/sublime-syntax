@@ -9,10 +9,10 @@ JavaScript / TypeScript syntax highlighter, symbol indexer, and AOT compiler for
 
 ### Highlighting (`codeToHtml` / `codeToAnsi` / `codeToTokens`)
 
-Comes with a precompiled bundle of official `sublimehq/Packages` core languages (`typescript`, `tsx`, `javascript`, `jsx`, `go`, `python`, `json`, `html`, `css`, `xml`, `toml`, `sql`, `c`, etc.) and a built-in **Mariana** color scheme:
+Import from `@hyrious/sublime-syntax/prebuilt` to get the precompiled bundle of official `sublimehq/Packages` core languages (`typescript`, `tsx`, `javascript`, `jsx`, `go`, `python`, `json`, `html`, `css`, `xml`, `toml`, `sql`, `c`, etc.) and the built-in **Mariana** color scheme (zero compiler deps):
 
 ```ts
-import { codeToAnsi, codeToHtml, codeToTokens } from "@hyrious/sublime-syntax";
+import { codeToAnsi, codeToHtml, codeToTokens } from "@hyrious/sublime-syntax/prebuilt";
 
 const code = `function greet(name: string) {
   return "Hello, " + name;
@@ -28,7 +28,7 @@ const tokens = codeToTokens(code, { lang: "ts" });
 Pass a simple `selector -> CSS class` or `selector -> #color` map, or extend `mariana`:
 
 ```ts
-import { codeToHtml, extendTheme, mariana } from "@hyrious/sublime-syntax";
+import { codeToHtml, extendTheme, mariana } from "@hyrious/sublime-syntax/prebuilt";
 
 // Class-based output (no inline styles)
 const classHtml = codeToHtml(`def add(a, b):\n    return a + b`, {
@@ -53,7 +53,11 @@ const myTheme = extendTheme(mariana, {
 Zero-AST symbol extraction and fuzzy search powered by Sublime Text scopes and `.tmPreferences`:
 
 ```ts
-import { createProjectIndex, extractSymbolsFromCode, indexFiles } from "@hyrious/sublime-syntax";
+import {
+  createProjectIndex,
+  extractSymbolsFromCode,
+  indexFiles,
+} from "@hyrious/sublime-syntax/prebuilt";
 
 // One-liner multi-file index (auto-routes languages by filename / first line)
 const index = indexFiles({
@@ -73,6 +77,32 @@ project.remove("src/util.ts");
 // Single snippet
 const symbols = extractSymbolsFromCode("func Build() {}", { lang: "go" });
 ```
+
+### Zero-Dependency Runtime & Prebuilt Engine
+
+If you want to avoid pulling in compile-time dependencies (`yaml`, `oniguruma-to-es`) in your app bundle, import directly from `@hyrious/sublime-syntax/prebuilt` and `@hyrious/sublime-syntax/runtime`:
+
+```ts
+import engine, { tokenizeDocument, createSymbolIndex } from "@hyrious/sublime-syntax/prebuilt";
+import { renderCodeToHtml, renderCodeToAnsi, mariana } from "@hyrious/sublime-syntax/runtime";
+
+// Highlighting with zero compiler dependencies
+const html = renderCodeToHtml(engine, `const x: number = 42;`, { lang: "ts", theme: mariana });
+const ansi = renderCodeToAnsi(engine, `func main() {}`, { lang: "go" });
+
+// Direct tokenization & indexing
+const tokens = tokenizeDocument("app.ts", "export const a = 1;\n");
+const index = createSymbolIndex();
+index.indexFile("app.ts", "export function hello() {}");
+index.search("hlo");
+```
+
+Available package subpaths:
+
+- `@hyrious/sublime-syntax` — core runtime + compiler + theme + renderer (lightweight; does **not** load the prebuilt language bundle)
+- `@hyrious/sublime-syntax/prebuilt` — batteries-included precompiled official core languages + `codeToHtml` / `codeToAnsi` / `indexFiles` (zero compiler deps)
+- `@hyrious/sublime-syntax/runtime` — zero-dependency slim runtime (`createEngine`, `renderCodeToHtml`, `renderCodeToAnsi`, `mariana`, indexer)
+- `@hyrious/sublime-syntax/compiler` — AOT compiler & code generator (`compileEngine`, `emitEngineModule`, `optimizeEngine`)
 
 ### AOT Compiler & CLI
 
@@ -110,4 +140,7 @@ const { code, dts } = emitEngineModule(compiled, { emitDts: true });
 
 ## License
 
-MIT @ [hyrious](https://github.com/hyrious)
+[Unlicense](./LICENSE.txt) (Public Domain) — no attribution or license bundling required for this project's own code (runtime, compiler, theme, indexer, etc.).
+
+> [!NOTE]
+> The precompiled bundle in `src/prebuilt/engine.js` is compiled from official [`sublimehq/Packages`](https://github.com/sublimehq/Packages) syntax definitions, which are licensed under the MIT License upstream.
