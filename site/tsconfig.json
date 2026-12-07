@@ -1,0 +1,9 @@
+{
+  "extends": "@hyrious/configs/tsconfig.casual.json",
+  "include": ["../main.ts", "./**/*.ts"],
+  "compilerOptions": {
+    "allowImportingTsExtensions": true,
+    "resolveJsonModule": true,
+    "types": ["vite/client"]
+  }
+}

@@ -1,0 +1,491 @@
+import { fuzzyMatchScore } from "../src/core.ts";
+import {
+  codeToAnsi,
+  codeToHtml,
+  extractSymbolsFromCode,
+  getHighlighter,
+  languages as builtInLanguages,
+} from "../src/index.ts";
+import { createSublimeEditor, type SublimeEditorHandle } from "./cm-sublime.ts";
+import { SHOWCASE_SAMPLES, type ShowcaseSample } from "./samples.ts";
+import { getSiteTheme, SITE_THEMES } from "./themes.ts";
+
+export interface ShowcaseCallbacks {
+  readonly onNavigate: (tab: "showcase" | "playground" | "aot") => void;
+  readonly onThemeChange?: (themeId: string) => void;
+}
+
+type OutputMode = "html" | "ansi" | "symbols" | "usage";
+
+function escapeHtml(text: string): string {
+  return text
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;");
+}
+
+function renderAnsiToHtml(ansi: string): string {
+  const regex = /\x1b\[([0-9;]*)m/g;
+  let out = "";
+  let lastIndex = 0;
+  let color = "";
+  let bg = "";
+  let bold = false;
+  let italic = false;
+  let underline = false;
+
+  const openSpan = (chunk: string) => {
+    if (!chunk) return;
+    const styles: string[] = [];
+    if (color) styles.push(`color:${color}`);
+    if (bg) styles.push(`background:${bg}`);
+    if (bold) styles.push("font-weight:600");
+    if (italic) styles.push("font-style:italic");
+    if (underline) styles.push("text-decoration:underline");
+    const escaped = escapeHtml(chunk);
+    out += styles.length > 0 ? `<span style="${styles.join(";")}">${escaped}</span>` : escaped;
+  };
+
+  let m: RegExpExecArray | null;
+  while ((m = regex.exec(ansi)) !== null) {
+    openSpan(ansi.slice(lastIndex, m.index));
+    lastIndex = regex.lastIndex;
+
+    const codes = (m[1] ?? "0").split(";").map((n) => Number.parseInt(n, 10));
+    for (let i = 0; i < codes.length; i++) {
+      const c = codes[i]!;
+      if (c === 0) {
+        color = "";
+        bg = "";
+        bold = false;
+        italic = false;
+        underline = false;
+      } else if (c === 1) {
+        bold = true;
+      } else if (c === 3) {
+        italic = true;
+      } else if (c === 4) {
+        underline = true;
+      } else if (c === 38 && codes[i + 1] === 2 && i + 4 < codes.length) {
+        color = `rgb(${codes[i + 2]},${codes[i + 3]},${codes[i + 4]})`;
+        i += 4;
+      } else if (c === 48 && codes[i + 1] === 2 && i + 4 < codes.length) {
+        bg = `rgb(${codes[i + 2]},${codes[i + 3]},${codes[i + 4]})`;
+        i += 4;
+      }
+    }
+  }
+  openSpan(ansi.slice(lastIndex));
+  return out;
+}
+
+function buildUsageSnippet(sample: ShowcaseSample, themeId: string): string {
+  const themeComment =
+    themeId === "mariana"
+      ? `// Built-in Mariana theme is used by default`
+      : `// Pass any ColorScheme, ThemeMap, or extendTheme(mariana, ...)`;
+  return `import { codeToHtml, codeToAnsi, extractSymbolsFromCode } from "@hyrious/sublime-syntax";
+
+${themeComment}
+const html = codeToHtml(source, { lang: "${sample.lang}" });
+const ansi = codeToAnsi(source, { lang: "${sample.lang}" });
+const symbols = extractSymbolsFromCode(source, { lang: "${sample.lang}" });`;
+}
+
+export function mountShowcase(
+  container: HTMLElement,
+  callbacks: ShowcaseCallbacks,
+): { setTheme: (themeId: string) => void } {
+  let activeSampleId = SHOWCASE_SAMPLES[0]!.id;
+  let activeThemeId = SITE_THEMES[0]!.id;
+  let activeMode: OutputMode = "html";
+  let symbolQuery = "";
+  let showRawAnsi = false;
+  let lastHighlightMs = 0;
+
+  const editedCodes = new Map<string, string>();
+
+  container.innerHTML = `
+    <div class="showcase">
+      <section class="hero">
+        <div class="hero-copy">
+          <h1>Sublime Text syntax highlighting, in pure JavaScript.</h1>
+          <p class="hero-lead">
+            AOT compiler, runtime state machine, and zero-AST symbol indexer for
+            <code>.sublime-syntax</code> (v2) — no WASM, no native bindings, zero runtime dependencies.
+          </p>
+          <div class="hero-actions">
+            <button type="button" class="btn btn-primary" data-nav="playground">Open Playground</button>
+            <button type="button" class="btn" data-nav="aot">Custom AOT Build</button>
+          </div>
+        </div>
+        <dl class="hero-facts">
+          <div>
+            <dt>Runtime Deps</dt>
+            <dd>0</dd>
+          </div>
+          <div>
+            <dt>Built-in Languages</dt>
+            <dd>${builtInLanguages.length}</dd>
+          </div>
+          <div>
+            <dt>WASM Required</dt>
+            <dd>None</dd>
+          </div>
+        </dl>
+      </section>
+
+      <section class="demo-frame">
+        <div class="demo-toolbar">
+          <div class="demo-langs" id="sc-langs"></div>
+          <div class="demo-controls">
+            <label class="inline-select">
+              <span>Theme</span>
+              <select id="sc-theme"></select>
+            </label>
+            <div class="segmented" id="sc-modes" role="tablist">
+              <button type="button" data-mode="html" class="active">Code</button>
+              <button type="button" data-mode="ansi">ANSI</button>
+              <button type="button" data-mode="symbols">Symbols</button>
+              <button type="button" data-mode="usage">API</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="demo-meta">
+          <span class="demo-filename" id="sc-filename"></span>
+          <span class="demo-stats" id="sc-stats"></span>
+          <div class="demo-meta-actions">
+            <button type="button" class="btn-ghost" id="sc-reset" hidden>Reset</button>
+            <button type="button" class="btn-ghost" id="sc-raw-ansi" hidden>Show Raw Escapes</button>
+            <button type="button" class="btn-ghost" id="sc-copy">Copy</button>
+          </div>
+        </div>
+
+        <div class="demo-body" id="sc-body">
+          <div class="sc-editor-host" id="sc-editor-host"></div>
+          <div class="sc-output-host" id="sc-output-host" hidden></div>
+        </div>
+      </section>
+
+      <section class="pillars">
+        <article class="pillar">
+          <h3>Full <code>.sublime-syntax</code> v2 Engine</h3>
+          <p>
+            Supports <code>push</code>, <code>set</code>, <code>embed</code>, <code>branch</code>/<code>fail</code>
+            backtracking, and cross-language embedding like CSS &amp; JS inside HTML or Go inside Markdown.
+          </p>
+          <button type="button" class="text-link" data-nav="playground">Edit grammars live in Playground →</button>
+        </article>
+        <article class="pillar">
+          <h3>Zero-AST Symbol Indexing</h3>
+          <p>
+            Extracts functions, classes, types, and headings directly from Sublime scopes and
+            <code>.tmPreferences</code>, complete with Goto-Symbol fuzzy matching.
+          </p>
+          <button type="button" class="text-link" id="sc-try-symbols">Preview Symbols tab above →</button>
+        </article>
+        <article class="pillar">
+          <h3>Custom AOT Bundles</h3>
+          <p>
+            Compile only the languages you need into a compact ESM module, JSON payload, or zero-dependency
+            standalone file — directly in your browser or via CLI.
+          </p>
+          <button type="button" class="text-link" data-nav="aot">Open Custom AOT Builder →</button>
+        </article>
+      </section>
+    </div>
+  `;
+
+  const langsEl = container.querySelector<HTMLElement>("#sc-langs")!;
+  const themeSelect = container.querySelector<HTMLSelectElement>("#sc-theme")!;
+  const modesEl = container.querySelector<HTMLElement>("#sc-modes")!;
+  const filenameEl = container.querySelector<HTMLElement>("#sc-filename")!;
+  const statsEl = container.querySelector<HTMLElement>("#sc-stats")!;
+  const bodyEl = container.querySelector<HTMLElement>("#sc-body")!;
+  const editorHost = container.querySelector<HTMLElement>("#sc-editor-host")!;
+  const outputHost = container.querySelector<HTMLElement>("#sc-output-host")!;
+  const resetBtn = container.querySelector<HTMLButtonElement>("#sc-reset")!;
+  const copyBtn = container.querySelector<HTMLButtonElement>("#sc-copy")!;
+  const rawAnsiBtn = container.querySelector<HTMLButtonElement>("#sc-raw-ansi")!;
+
+  function getActiveSample(): ShowcaseSample {
+    return SHOWCASE_SAMPLES.find((s) => s.id === activeSampleId) ?? SHOWCASE_SAMPLES[0]!;
+  }
+
+  function getCurrentCode(): string {
+    const sample = getActiveSample();
+    return editedCodes.get(sample.id) ?? sample.code;
+  }
+
+  function updateEditorStats(): void {
+    const sample = getActiveSample();
+    const code = getCurrentCode();
+    const lines = code.split("\n").length;
+    statsEl.textContent = `${lines} lines · highlighted in ${lastHighlightMs.toFixed(2)} ms · editable`;
+    resetBtn.hidden = activeMode !== "html" || code === sample.code;
+  }
+
+  const initialSample = getActiveSample();
+  const initialTheme = getSiteTheme(activeThemeId);
+
+  const editor: SublimeEditorHandle = createSublimeEditor({
+    parent: editorHost,
+    doc: initialSample.code,
+    highlighter: getHighlighter(initialSample.lang) ?? null,
+    theme: initialTheme.scheme,
+    onChange: (doc) => {
+      const sample = getActiveSample();
+      if (doc === sample.code) editedCodes.delete(sample.id);
+      else editedCodes.set(sample.id, doc);
+      if (activeMode === "html") updateEditorStats();
+    },
+    onHighlighted: ({ ms }) => {
+      lastHighlightMs = ms;
+      if (activeMode === "html") updateEditorStats();
+    },
+  });
+
+  for (const sample of SHOWCASE_SAMPLES) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "lang-tab";
+    btn.dataset.id = sample.id;
+    btn.textContent = sample.label;
+    btn.addEventListener("click", () => {
+      activeSampleId = sample.id;
+      syncEditorToSample();
+      render();
+    });
+    langsEl.appendChild(btn);
+  }
+
+  for (const theme of SITE_THEMES) {
+    const opt = document.createElement("option");
+    opt.value = theme.id;
+    opt.textContent = theme.label;
+    themeSelect.appendChild(opt);
+  }
+
+  function syncEditorToSample(): void {
+    const sample = getActiveSample();
+    editor.setDoc(getCurrentCode());
+    editor.setHighlighter(getHighlighter(sample.lang) ?? null);
+  }
+
+  function applyTheme(): void {
+    const themeEntry = getSiteTheme(activeThemeId);
+    const bg = themeEntry.scheme.background ?? "#303841";
+    const fg = themeEntry.scheme.foreground ?? "#d8dee9";
+    editorHost.style.backgroundColor = bg;
+    editorHost.style.setProperty("--editor-fg", fg);
+    editorHost.classList.toggle("is-light", Boolean(themeEntry.isLight));
+    bodyEl.classList.toggle("is-light", Boolean(themeEntry.isLight));
+    editor.setTheme(themeEntry.scheme);
+  }
+
+  themeSelect.addEventListener("change", () => {
+    activeThemeId = themeSelect.value;
+    callbacks.onThemeChange?.(activeThemeId);
+    applyTheme();
+    render();
+  });
+
+  modesEl.addEventListener("click", (e) => {
+    const btn = (e.target as HTMLElement).closest<HTMLButtonElement>("button[data-mode]");
+    if (!btn) return;
+    activeMode = btn.dataset.mode as OutputMode;
+    render();
+  });
+
+  resetBtn.addEventListener("click", () => {
+    const sample = getActiveSample();
+    editedCodes.delete(sample.id);
+    editor.setDoc(sample.code);
+    render();
+  });
+
+  rawAnsiBtn.addEventListener("click", () => {
+    showRawAnsi = !showRawAnsi;
+    rawAnsiBtn.textContent = showRawAnsi ? "Show Terminal Preview" : "Show Raw Escapes";
+    render();
+  });
+
+  copyBtn.addEventListener("click", async () => {
+    const sample = getActiveSample();
+    const themeEntry = getSiteTheme(activeThemeId);
+    const code = getCurrentCode();
+    try {
+      if (activeMode === "html") {
+        const html = codeToHtml(code, { lang: sample.lang, theme: themeEntry.scheme });
+        if (typeof ClipboardItem !== "undefined" && navigator.clipboard.write) {
+          await navigator.clipboard.write([
+            new ClipboardItem({
+              "text/html": new Blob([html], { type: "text/html" }),
+              "text/plain": new Blob([html], { type: "text/plain" }),
+            }),
+          ]);
+        } else {
+          await navigator.clipboard.writeText(html);
+        }
+      } else {
+        const text =
+          activeMode === "ansi"
+            ? codeToAnsi(code, { lang: sample.lang, theme: themeEntry.scheme })
+            : activeMode === "symbols"
+              ? JSON.stringify(extractSymbolsFromCode(code, { lang: sample.lang }), null, 2)
+              : buildUsageSnippet(sample, themeEntry.id);
+        await navigator.clipboard.writeText(text);
+      }
+      copyBtn.textContent = "Copied";
+      setTimeout(() => {
+        copyBtn.textContent = activeMode === "html" ? "Copy HTML" : "Copy";
+      }, 1400);
+    } catch {
+      copyBtn.textContent = "Failed";
+    }
+  });
+
+  container.addEventListener("click", (e) => {
+    const navBtn = (e.target as HTMLElement).closest<HTMLElement>("[data-nav]");
+    if (navBtn) {
+      const target = navBtn.dataset.nav as "showcase" | "playground" | "aot";
+      callbacks.onNavigate(target);
+      return;
+    }
+    if ((e.target as HTMLElement).closest("#sc-try-symbols")) {
+      activeMode = "symbols";
+      render();
+      container.querySelector(".demo-frame")?.scrollIntoView({ behavior: "smooth", block: "start" });
+    }
+  });
+
+  function render(): void {
+    const sample = getActiveSample();
+    const themeEntry = getSiteTheme(activeThemeId);
+    const code = getCurrentCode();
+
+    for (const btn of langsEl.querySelectorAll<HTMLButtonElement>(".lang-tab")) {
+      btn.classList.toggle("active", btn.dataset.id === sample.id);
+    }
+    for (const btn of modesEl.querySelectorAll<HTMLButtonElement>("button[data-mode]")) {
+      btn.classList.toggle("active", btn.dataset.mode === activeMode);
+    }
+    themeSelect.value = themeEntry.id;
+    rawAnsiBtn.hidden = activeMode !== "ansi";
+    copyBtn.textContent = activeMode === "html" ? "Copy HTML" : "Copy";
+    filenameEl.textContent = `${sample.filename} · ${sample.lang}`;
+
+    if (activeMode === "html") {
+      editorHost.hidden = false;
+      outputHost.hidden = true;
+      editor.view.requestMeasure();
+      updateEditorStats();
+      return;
+    }
+
+    editorHost.hidden = true;
+    outputHost.hidden = false;
+    resetBtn.hidden = true;
+
+    if (activeMode === "ansi") {
+      const t0 = performance.now();
+      const ansi = codeToAnsi(code, {
+        lang: sample.lang,
+        theme: themeEntry.scheme,
+      });
+      const ms = performance.now() - t0;
+
+      statsEl.textContent = `24-bit Truecolor ANSI · ${ms.toFixed(2)} ms`;
+      outputHost.className = "sc-output-host mode-ansi";
+
+      if (showRawAnsi) {
+        const printable = ansi.replace(/\x1b/g, "\\x1b");
+        outputHost.innerHTML = `<pre class="ansi-raw"><code>${escapeHtml(printable)}</code></pre>`;
+      } else {
+        outputHost.innerHTML = `
+          <div class="ansi-terminal">
+            <div class="ansi-prompt">$ node examples/code-to-ansi.ts ${escapeHtml(sample.filename)}</div>
+            <pre class="ansi-output"><code>${renderAnsiToHtml(ansi)}</code></pre>
+          </div>
+        `;
+      }
+    } else if (activeMode === "symbols") {
+      const t0 = performance.now();
+      const allSymbols = extractSymbolsFromCode(code, { lang: sample.lang });
+      const ms = performance.now() - t0;
+      const trimmedQuery = symbolQuery.trim();
+      const upperQuery = trimmedQuery.toUpperCase();
+      const filtered = trimmedQuery
+        ? allSymbols
+            .map((sym) => ({
+              sym,
+              score: fuzzyMatchScore(upperQuery, sym.name, sym.name.toUpperCase()),
+            }))
+            .filter((x) => x.score > -Infinity)
+            .sort((a, b) => b.score - a.score)
+            .map((x) => x.sym)
+        : allSymbols;
+
+      statsEl.textContent = `${allSymbols.length} symbols extracted in ${ms.toFixed(2)} ms`;
+      outputHost.className = "sc-output-host mode-symbols";
+
+      outputHost.innerHTML = `
+        <div class="symbols-panel">
+          <div class="symbols-search-row">
+            <input type="search" id="sc-sym-input" placeholder="Fuzzy filter symbols (e.g. fetch, Pool, chunk)..." value="${escapeHtml(symbolQuery)}" />
+            <span class="symbols-count">${filtered.length} / ${allSymbols.length}</span>
+          </div>
+          ${
+            filtered.length === 0
+              ? `<div class="symbols-empty">No symbols matched${allSymbols.length === 0 ? " for this language" : ""}.</div>`
+              : `<ul class="symbols-list">${filtered
+                  .map(
+                    (s) => `
+                <li>
+                  <span class="sym-kind">${escapeHtml(s.kind ?? "sym")}</span>
+                  <span class="sym-name">${escapeHtml(s.name)}</span>
+                  <span class="sym-loc">L${s.line + 1}:${s.column + 1}</span>
+                </li>`,
+                  )
+                  .join("")}</ul>`
+          }
+        </div>
+      `;
+
+      const input = outputHost.querySelector<HTMLInputElement>("#sc-sym-input");
+      if (input) {
+        input.addEventListener("input", () => {
+          symbolQuery = input.value;
+          const pos = input.selectionStart ?? symbolQuery.length;
+          render();
+          const nextInput = outputHost.querySelector<HTMLInputElement>("#sc-sym-input");
+          if (nextInput) {
+            nextInput.focus();
+            nextInput.setSelectionRange(pos, pos);
+          }
+        });
+      }
+    } else {
+      const usage = buildUsageSnippet(sample, themeEntry.id);
+      const html = codeToHtml(usage, {
+        lang: "typescript",
+        theme: themeEntry.scheme,
+      });
+      statsEl.textContent = "Minimal TypeScript usage";
+      outputHost.className = `sc-output-host mode-html${themeEntry.isLight ? " is-light" : ""}`;
+      outputHost.innerHTML = html;
+    }
+  }
+
+  applyTheme();
+  render();
+
+  return {
+    setTheme(themeId: string) {
+      activeThemeId = themeId;
+      applyTheme();
+      render();
+    },
+  };
+}
