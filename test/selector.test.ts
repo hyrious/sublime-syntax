@@ -48,5 +48,20 @@ describe("Scope Selector", () => {
 
     expect(specific.score(stack)).toBeGreaterThan(generic.score(stack));
     expect(withParent.score(stack)).toBeGreaterThan(specific.score(stack));
+
+    // A deeper match with fewer segments must still beat a shallower multi-segment match
+    const jsonKeyStack = ["source.json", "meta.mapping.json", "meta.mapping.key.json", "string.quoted.double.json"];
+    const shallowKey = parseSelector("meta.mapping.key");
+    const deepKeyString = parseSelector("meta.mapping.key string");
+    expect(deepKeyString.score(jsonKeyStack)).toBeGreaterThan(shallowKey.score(jsonKeyStack));
+    expect(parseSelector("string").score(jsonKeyStack)).toBeGreaterThan(shallowKey.score(jsonKeyStack));
+
+    // Very deep stacks (250+ scopes) must neither overflow to Infinity nor underflow to 0
+    const deepStack = [...Array.from({ length: 250 }, () => "meta.block"), "string.quoted.double"];
+    const rootScore = parseSelector("meta.block").score(deepStack);
+    const leafScore = parseSelector("string").score(deepStack);
+    expect(Number.isFinite(leafScore)).toBe(true);
+    expect(rootScore).toBeGreaterThan(0);
+    expect(leafScore).toBeGreaterThan(rootScore);
   });
 });

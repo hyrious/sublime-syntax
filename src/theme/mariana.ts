@@ -10,8 +10,7 @@ export const mariana: ColorScheme = {
     { selector: "comment, punctuation.definition.comment", color: "#a6acb9", fontStyle: "italic" },
 
     // Strings & Templates
-    { selector: "string, meta.string", color: "#99c794" },
-    { selector: "punctuation.definition.string", color: "#99c794" },
+    { selector: "string", color: "#99c794" },
     { selector: "constant.character.escape, string.regexp", color: "#5fb4b4" },
     { selector: "punctuation.section.interpolation, punctuation.definition.template-expression", color: "#c695c6" },
 
@@ -62,7 +61,8 @@ export const mariana: ColorScheme = {
     { selector: "markup.changed", color: "#f9ae58" },
 
     // Punctuation & Invalid
-    { selector: "punctuation", color: "#5fb4b4" },
+    { selector: "punctuation.definition - punctuation.definition.numeric.base", color: "#5fb4b4" },
+    { selector: "punctuation.section", color: "#ffffff" },
     { selector: "punctuation.separator, punctuation.terminator, punctuation.accessor", color: "#a6acb9" },
     { selector: "invalid", color: "#d8dee9", background: "#ec5f66" },
   ],

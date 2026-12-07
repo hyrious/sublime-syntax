@@ -642,4 +642,104 @@ contexts:
     expect(tokenized).toHaveLength(1);
     expect(tokenized[0].length).toBeGreaterThan(0);
   });
+
+  it("breaks multi-context zero-width push/pop cycles at the pre-push depth without leaking inner scopes", () => {
+    // Mirrors official SQL.sublime-syntax on `WHERE owner = $1`:
+    // `expect-column-names` pushes [maybe-operator, column-name, single-identifier] at `$`,
+    // `single-identifier` -> `column-name` pop cleanly at `$`, and `maybe-operator` would land
+    // back on the pre-push depth; Sublime Text / syntect advance past `$` inside `maybe-operator`
+    // (after `meta.column-name.sql` has popped), allowing `1` to match `constant.numeric`.
+    const src = `%YAML 1.2
+---
+name: ZeroWidthSQLCycle
+scope: source.sql
+version: 2
+contexts:
+  main:
+    - match: '\\b\\d+\\b'
+      scope: constant.numeric.sql
+    - match: '='
+      scope: keyword.operator.sql
+    - match: '(?=\\S)'
+      push: [maybe-operator, column-name, single-identifier]
+  column-name:
+    - meta_content_scope: meta.column-name.sql
+    - match: ''
+      pop: true
+  single-identifier:
+    - match: ''
+      set: [maybe-accessor, identifier-part]
+  maybe-accessor:
+    - match: ''
+      pop: true
+  identifier-part:
+    - match: '(?!\\w)'
+      pop: true
+  maybe-operator:
+    - match: '(?=\\S)'
+      pop: true
+`;
+    const ir = compileSyntax({ entry: "sql.sublime-syntax", files: { "sql.sublime-syntax": src } });
+    const hl = createHighlighter(ir);
+    const line = "owner = $1";
+    const tokens = hl.tokenizeDocument([line])[0].map((t) => ({
+      text: line.slice(t.start, t.end),
+      scopes: t.scopes.map((id) => ir.scopes[id]),
+    }));
+
+    expect(tokens).toEqual([
+      { text: "owner", scopes: ["source.sql", "meta.column-name.sql"] },
+      { text: " ", scopes: ["source.sql"] },
+      { text: "=", scopes: ["source.sql", "keyword.operator.sql"] },
+      { text: " ", scopes: ["source.sql"] },
+      { text: "$", scopes: ["source.sql"] },
+      { text: "1", scopes: ["source.sql", "constant.numeric.sql"] },
+    ]);
+  });
+
+  it("does not treat a non-consuming pop: N landing below pre-push depth as a loop", () => {
+    const src = `%YAML 1.2
+---
+name: PopBelowPreDepth
+scope: source.test
+version: 2
+contexts:
+  main:
+    - match: open
+      scope: test.open
+      push: wrapper
+    - match: y
+      scope: test.main.y
+    - match: z
+      scope: test.main.z
+  wrapper:
+    - meta_scope: test.wrapper
+    - match: ''
+      branch_point: fallback
+      branch:
+        - try
+        - give-up
+  try:
+    - match: x
+      scope: test.try.match
+    - match: '(?=y)'
+      fail: fallback
+  give-up:
+    - match: ''
+      pop: 2
+`;
+    const ir = compileSyntax({ entry: "pop2.sublime-syntax", files: { "pop2.sublime-syntax": src } });
+    const hl = createHighlighter(ir);
+    const line = "openyz";
+    const tokens = hl.tokenizeDocument([line])[0].map((t) => ({
+      text: line.slice(t.start, t.end),
+      scopes: t.scopes.map((id) => ir.scopes[id]),
+    }));
+
+    expect(tokens).toEqual([
+      { text: "open", scopes: ["source.test", "test.wrapper", "test.open"] },
+      { text: "y", scopes: ["source.test", "test.main.y"] },
+      { text: "z", scopes: ["source.test", "test.main.z"] },
+    ]);
+  });
 });

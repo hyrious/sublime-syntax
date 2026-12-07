@@ -37,16 +37,19 @@ function scorePath(atoms: readonly string[], stack: readonly string[]): number {
   let atomIdx = atoms.length - 1;
   let totalScore = 0;
 
+  // Sublime Text / TextMate specificity: deeper matched scopes always dominate shallower ones;
+  // ties at the same depth are broken by matched dot-segment count, then by parent matches.
+  // Relative negative exponents (32^(stackIdx - stack.length)) keep scores in (0, 1) at any depth.
   while (atomIdx >= 0 && stackIdx >= 0) {
     const segScore = atomPrefixScore(stack[stackIdx], atoms[atomIdx]);
     if (segScore > 0) {
-      totalScore += segScore * (stackIdx + 1) * (atomIdx == atoms.length - 1 ? 100 : 1);
+      totalScore += Math.min(31, segScore) * 32 ** (stackIdx - stack.length);
       atomIdx--;
     }
     stackIdx--;
   }
 
-  return atomIdx < 0 ? totalScore : 0;
+  return atomIdx < 0 ? (totalScore || Number.MIN_VALUE) : 0;
 }
 
 export function evalSelectorScore(node: SelectorAstNode, stack: readonly string[]): number {
