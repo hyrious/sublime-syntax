@@ -5,6 +5,8 @@ export interface ScopeSelector {
   matches(scopeStack: readonly string[]): boolean;
   // Returns 0 if no match, otherwise a positive specificity score.
   score(scopeStack: readonly string[]): number;
+  // Returns the sorted scopeStack indices matched by the winning branch (empty if no match).
+  matchedIndices(scopeStack: readonly string[]): number[];
 }
 
 function countSegments(scope: string): number {
@@ -77,6 +79,87 @@ export function evalSelectorScore(node: SelectorAstNode, stack: readonly string[
   }
 }
 
+interface MatchResult {
+  readonly score: number;
+  readonly matchedIndices: number[];
+}
+
+const NO_MATCH: MatchResult = { score: 0, matchedIndices: [] };
+
+function scorePathWithIndices(atoms: readonly string[], stack: readonly string[]): MatchResult {
+  let stackIdx = stack.length - 1;
+  let atomIdx = atoms.length - 1;
+  let totalScore = 0;
+  const matched: number[] = [];
+
+  while (atomIdx >= 0 && stackIdx >= 0) {
+    const segScore = atomPrefixScore(stack[stackIdx], atoms[atomIdx]);
+    if (segScore > 0) {
+      totalScore += Math.min(31, segScore) * 32 ** (stackIdx - stack.length);
+      matched.push(stackIdx);
+      atomIdx--;
+    }
+    stackIdx--;
+  }
+
+  if (atomIdx >= 0) return NO_MATCH;
+  matched.reverse();
+  return { score: totalScore || Number.MIN_VALUE, matchedIndices: matched };
+}
+
+function mergeSortedIndices(a: readonly number[], b: readonly number[]): number[] {
+  const out: number[] = [];
+  let i = 0;
+  let j = 0;
+  while (i < a.length && j < b.length) {
+    if (a[i] < b[j]) {
+      out.push(a[i++]);
+    } else if (b[j] < a[i]) {
+      out.push(b[j++]);
+    } else {
+      out.push(a[i]);
+      i++;
+      j++;
+    }
+  }
+  while (i < a.length) out.push(a[i++]);
+  while (j < b.length) out.push(b[j++]);
+  return out;
+}
+
+function evalSelectorMatch(node: SelectorAstNode, stack: readonly string[]): MatchResult {
+  switch (node.kind) {
+    case "path":
+      return scorePathWithIndices(node.atoms, stack);
+    case "or": {
+      const l = evalSelectorMatch(node.left, stack);
+      const r = evalSelectorMatch(node.right, stack);
+      return l.score >= r.score ? l : r;
+    }
+    case "and": {
+      const l = evalSelectorMatch(node.left, stack);
+      if (l.score == 0) return NO_MATCH;
+      const r = evalSelectorMatch(node.right, stack);
+      if (r.score == 0) return NO_MATCH;
+      return {
+        score: l.score + r.score,
+        matchedIndices: mergeSortedIndices(l.matchedIndices, r.matchedIndices),
+      };
+    }
+    case "minus": {
+      const l = evalSelectorMatch(node.left, stack);
+      if (l.score == 0) return NO_MATCH;
+      return evalSelectorScore(node.right, stack) > 0 ? NO_MATCH : l;
+    }
+    case "not":
+      return evalSelectorScore(node.operand, stack) > 0 ? NO_MATCH : { score: 1, matchedIndices: [] };
+  }
+}
+
+export function evalSelectorMatchedIndices(node: SelectorAstNode, stack: readonly string[]): number[] {
+  return evalSelectorMatch(node, stack).matchedIndices;
+}
+
 export function createSelectorFromAst(raw: string, ast: SelectorAstNode): ScopeSelector {
   return {
     raw,
@@ -85,6 +168,9 @@ export function createSelectorFromAst(raw: string, ast: SelectorAstNode): ScopeS
     },
     matches(scopeStack: readonly string[]): boolean {
       return evalSelectorScore(ast, scopeStack) > 0;
+    },
+    matchedIndices(scopeStack: readonly string[]): number[] {
+      return evalSelectorMatchedIndices(ast, scopeStack);
     },
   };
 }

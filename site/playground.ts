@@ -349,7 +349,7 @@ export function mountPlayground(
       </div>
 
       <footer class="pg-inspector" id="pg-inspector" hidden>
-        <div class="pg-inspect-loc" id="pg-inspect-loc">Hover or move cursor</div>
+        <div class="pg-inspect-loc" id="pg-inspect-loc">Move cursor</div>
         <div class="pg-inspect-items" id="pg-inspect-scopes"></div>
       </footer>
     </div>
@@ -430,7 +430,7 @@ export function mountPlayground(
 
   function renderInspect(info: EditorInspectInfo | null): void {
     if (!info) {
-      inspectLocEl.textContent = "Hover or move cursor";
+      inspectLocEl.textContent = "Move cursor";
       inspectScopesEl.innerHTML = "";
       return;
     }
@@ -505,6 +505,7 @@ export function mountPlayground(
     inspectToggleBtn.classList.toggle("active", inspectEnabled);
     inspectToggleBtn.setAttribute("aria-pressed", String(inspectEnabled));
     inspectorEl.hidden = !inspectEnabled;
+    codeEditor.setHighlightInspectedToken(inspectEnabled);
   });
 
   presetSelect.addEventListener("change", () => loadPreset(presetSelect.value));

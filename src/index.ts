@@ -29,6 +29,7 @@ export {
   type CompiledTheme,
   type ThemeInput,
   type ThemeMap,
+  type ThemeMatch,
   type ThemeRule,
   type ThemeStyle,
 } from "./theme/index.ts";

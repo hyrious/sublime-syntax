@@ -6,7 +6,7 @@ import {
   getHighlighter,
   languages as builtInLanguages,
 } from "../src/index.ts";
-import { createSublimeEditor, type SublimeEditorHandle } from "./cm-sublime.ts";
+import { createSublimeEditor, type EditorInspectInfo, type SublimeEditorHandle } from "./cm-sublime.ts";
 import { SHOWCASE_SAMPLES, type ShowcaseSample } from "./samples.ts";
 import { getSiteTheme, SITE_THEMES } from "./themes.ts";
 
@@ -163,7 +163,10 @@ export function mountShowcase(
         </div>
 
         <div class="demo-body" id="sc-body">
-          <div class="sc-editor-host" id="sc-editor-host"></div>
+          <div class="sc-editor-wrap" id="sc-editor-wrap">
+            <div class="sc-editor-host" id="sc-editor-host"></div>
+            <aside class="sc-inspector" id="sc-inspector" aria-label="Token inspection"></aside>
+          </div>
           <div class="sc-output-host" id="sc-output-host" hidden></div>
         </div>
       </section>
@@ -203,6 +206,8 @@ export function mountShowcase(
   const filenameEl = container.querySelector<HTMLElement>("#sc-filename")!;
   const statsEl = container.querySelector<HTMLElement>("#sc-stats")!;
   const bodyEl = container.querySelector<HTMLElement>("#sc-body")!;
+  const editorWrap = container.querySelector<HTMLElement>("#sc-editor-wrap")!;
+  const inspector = container.querySelector<HTMLElement>("#sc-inspector")!;
   const editorHost = container.querySelector<HTMLElement>("#sc-editor-host")!;
   const outputHost = container.querySelector<HTMLElement>("#sc-output-host")!;
   const resetBtn = container.querySelector<HTMLButtonElement>("#sc-reset")!;
@@ -226,6 +231,100 @@ export function mountShowcase(
     resetBtn.hidden = activeMode !== "html" || code === sample.code;
   }
 
+  function renderInspect(info: EditorInspectInfo | null): void {
+    inspector.replaceChildren();
+    if (!info) {
+      inspector.textContent = "No token information";
+      return;
+    }
+
+    const addSection = (label: string, content: HTMLElement): void => {
+      const section = document.createElement("div");
+      section.className = "sc-inspect-section";
+      const title = document.createElement("strong");
+      title.textContent = label;
+      section.append(title, content);
+      inspector.appendChild(section);
+    };
+
+    // 1. Token (or ^$ / $ boundary marker)
+    const tokenEl = document.createElement("div");
+    tokenEl.className = "sc-inspect-token";
+    if (info.boundary) {
+      const badge = document.createElement("span");
+      badge.className = "sc-inspect-boundary";
+      badge.textContent = info.boundary;
+      tokenEl.appendChild(badge);
+    } else if (info.token) {
+      const code = document.createElement("code");
+      code.textContent = info.token.text;
+      tokenEl.appendChild(code);
+    }
+    addSection("Token", tokenEl);
+
+    // 2. Scopes (with scopes matched by the winning selector highlighted)
+    const matchedIndices = new Set(info.themeMatch?.matchedIndices ?? []);
+    const scopesEl = document.createElement("ul");
+    scopesEl.className = "sc-inspect-scopes";
+    if (info.scopes.length === 0) {
+      const li = document.createElement("li");
+      li.className = "sc-inspect-muted";
+      li.textContent = "(none)";
+      scopesEl.appendChild(li);
+    } else {
+      for (let i = 0; i < info.scopes.length; i++) {
+        const li = document.createElement("li");
+        li.textContent = info.scopes[i]!;
+        if (matchedIndices.has(i)) li.className = "is-matched";
+        scopesEl.appendChild(li);
+      }
+    }
+    addSection("Scopes", scopesEl);
+
+    // 3. Style summary with color swatches
+    const style = info.themeMatch?.style ?? null;
+    const styleEl = document.createElement("div");
+    styleEl.className = "sc-inspect-style";
+
+    const addColorChip = (color: string, label?: string): void => {
+      const chip = document.createElement("span");
+      chip.className = "sc-style-chip";
+      const swatch = document.createElement("span");
+      swatch.className = "sc-swatch";
+      swatch.style.backgroundColor = color;
+      const text = document.createElement("span");
+      text.textContent = label ? `${label} ${color}` : color;
+      chip.append(swatch, text);
+      styleEl.appendChild(chip);
+    };
+
+    const fg = style?.color ?? info.themeForeground;
+    if (fg) {
+      addColorChip(fg, style?.color ? undefined : "default");
+    }
+    if (style?.background) {
+      addColorChip(style.background, "bg");
+    }
+    if (style?.fontStyle) {
+      for (const flag of style.fontStyle.split(/\s+/).filter(Boolean)) {
+        const tag = document.createElement("span");
+        tag.className = "sc-style-chip";
+        tag.textContent = flag;
+        if (flag === "italic") tag.style.fontStyle = "italic";
+        if (flag === "bold") tag.style.fontWeight = "600";
+        if (flag === "underline") tag.style.textDecoration = "underline";
+        styleEl.appendChild(tag);
+      }
+    }
+    if (styleEl.childElementCount === 0) {
+      const fallback = document.createElement("span");
+      fallback.className = "sc-inspect-muted";
+      fallback.textContent = "(theme default)";
+      styleEl.appendChild(fallback);
+    }
+    addSection("Style", styleEl);
+  }
+
   const initialSample = getActiveSample();
   const initialTheme = getSiteTheme(activeThemeId);
 
@@ -234,6 +333,8 @@ export function mountShowcase(
     doc: initialSample.code,
     highlighter: getHighlighter(initialSample.lang) ?? null,
     theme: initialTheme.scheme,
+    highlightInspectedToken: true,
+    onInspect: renderInspect,
     onChange: (doc) => {
       const sample = getActiveSample();
       if (doc === sample.code) editedCodes.delete(sample.id);
@@ -376,14 +477,14 @@ export function mountShowcase(
     filenameEl.textContent = `${sample.filename} · ${sample.lang}`;
 
     if (activeMode === "html") {
-      editorHost.hidden = false;
+      editorWrap.hidden = false;
       outputHost.hidden = true;
       editor.view.requestMeasure();
       updateEditorStats();
       return;
     }
 
-    editorHost.hidden = true;
+    editorWrap.hidden = true;
     outputHost.hidden = false;
     resetBtn.hidden = true;
 

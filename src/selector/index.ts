@@ -3,9 +3,19 @@
 // and parentheses `(...)`. Shared by both symbol indexing and theme styling.
 
 import type { SelectorAstNode } from "../ir.ts";
-import { createSelectorFromAst, evalSelectorScore, type ScopeSelector } from "./eval.ts";
+import {
+  createSelectorFromAst,
+  evalSelectorMatchedIndices,
+  evalSelectorScore,
+  type ScopeSelector,
+} from "./eval.ts";
 
-export { createSelectorFromAst, evalSelectorScore, type ScopeSelector } from "./eval.ts";
+export {
+  createSelectorFromAst,
+  evalSelectorMatchedIndices,
+  evalSelectorScore,
+  type ScopeSelector,
+} from "./eval.ts";
 
 type AstNode = SelectorAstNode;
 
@@ -151,6 +161,10 @@ export class CompiledScopeSelector implements ScopeSelector {
 
   matches(scopeStack: readonly string[]): boolean {
     return evalSelectorScore(this.ast, scopeStack) > 0;
+  }
+
+  matchedIndices(scopeStack: readonly string[]): number[] {
+    return evalSelectorMatchedIndices(this.ast, scopeStack);
   }
 }
 

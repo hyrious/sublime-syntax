@@ -18,22 +18,32 @@ import {
   type CompiledTheme,
   type Highlighter,
   type LineHighlightEntry,
-  type PositionInspection,
   type ThemeInput,
+  type ThemeMatch,
   type ThemeStyle,
 } from "../src/core.ts";
+
+export interface InspectedToken {
+  readonly start: number; // 0-based column on line
+  readonly end: number; // 0-based exclusive column on line
+  readonly text: string;
+}
 
 export interface EditorInspectInfo {
   readonly line: number; // 0-based
   readonly col: number; // 0-based
+  readonly boundary: "^$" | "$" | null;
+  readonly token: InspectedToken | null;
   readonly scopes: readonly string[];
-  readonly contexts: readonly string[];
-  readonly source: "cursor" | "hover";
+  readonly themeMatch: ThemeMatch | null;
+  readonly themeForeground: string | null;
+  readonly themeBackground: string | null;
 }
 
 export interface SublimeHighlightConfig {
   readonly highlighter: Highlighter | null;
   readonly theme: CompiledTheme;
+  readonly highlightInspectedToken?: boolean;
   readonly onHighlighted?: (info: {
     readonly lineResults: readonly LineHighlightEntry[];
     readonly ms: number;
@@ -44,6 +54,7 @@ export interface SublimeHighlightConfig {
 export const setSublimeConfigEffect = StateEffect.define<{
   readonly highlighter?: Highlighter | null;
   readonly theme?: CompiledTheme;
+  readonly highlightInspectedToken?: boolean;
 }>();
 
 function styleToCss(style: ThemeStyle): string {
@@ -69,47 +80,55 @@ function createSublimeHighlightPlugin(initial: SublimeHighlightConfig): Extensio
     return mark;
   };
 
+  const inspectTokenMark = Decoration.mark({ class: "cm-inspect-token" });
+
   return ViewPlugin.fromClass(
     class {
       decorations: DecorationSet = Decoration.none;
+      inspectDecorations: DecorationSet = Decoration.none;
       highlighter: Highlighter | null = initial.highlighter;
       theme: CompiledTheme = initial.theme;
+      highlightInspectedToken = Boolean(initial.highlightInspectedToken);
       lines: string[] = [];
       lineResults: LineHighlightEntry[] = [];
-      private hoverActive = false;
 
       constructor(readonly view: EditorView) {
         this.rehighlight(view);
+        this.emitInspect(view);
       }
 
       update(update: ViewUpdate): void {
-        let configChanged = false;
+        let rehighlightNeeded = false;
+        let inspectNeeded = false;
         for (const tr of update.transactions) {
           for (const ef of tr.effects) {
             if (ef.is(setSublimeConfigEffect)) {
               if (ef.value.highlighter !== undefined) {
                 this.highlighter = ef.value.highlighter;
+                rehighlightNeeded = true;
+                inspectNeeded = true;
               }
               if (ef.value.theme !== undefined) {
                 this.theme = ef.value.theme;
+                rehighlightNeeded = true;
+                inspectNeeded = true;
               }
-              configChanged = true;
+              if (ef.value.highlightInspectedToken !== undefined) {
+                this.highlightInspectedToken = ef.value.highlightInspectedToken;
+                inspectNeeded = true;
+              }
             }
           }
         }
 
-        if (update.docChanged || configChanged) {
+        if (update.docChanged || rehighlightNeeded) {
           this.rehighlight(update.view);
         } else if (update.viewportChanged) {
           this.decorations = this.buildVisibleDecorations(update.view);
         }
 
-        if (
-          initial.onInspect &&
-          !this.hoverActive &&
-          (update.selectionSet || update.docChanged || configChanged)
-        ) {
-          this.emitInspectAtPos(update.view, update.view.state.selection.main.head, "cursor");
+        if (update.selectionSet || update.docChanged || inspectNeeded) {
+          this.emitInspect(update.view);
         }
       }
 
@@ -190,56 +209,71 @@ function createSublimeHighlightPlugin(initial: SublimeHighlightConfig): Extensio
         return builder.finish();
       }
 
-      emitInspectAtPos(view: EditorView, pos: number, source: "cursor" | "hover"): void {
-        if (!initial.onInspect || !this.highlighter) return;
-        const lineObj = view.state.doc.lineAt(pos);
-        const lineIdx = lineObj.number - 1;
-        const col = pos - lineObj.from;
-        const prevState =
-          (lineIdx > 0 ? this.lineResults[lineIdx - 1]?.endState : undefined) ??
-          this.highlighter.createState();
-        const inspection: PositionInspection = this.highlighter.inspectPosition(
-          lineObj.text + "\n",
-          col,
-          prevState,
-        );
-        const scopeNames = this.highlighter.ir.scopes;
-        const contextNames = this.highlighter.ir.contexts;
+      emitInspect(view: EditorView): void {
+        if (!initial.onInspect && !this.highlightInspectedToken) return;
+        const pos = view.state.selection.main.head;
+        const line = view.state.doc.lineAt(pos);
+        const entry = this.lineResults[line.number - 1];
+        if (!this.highlighter || !entry) {
+          this.inspectDecorations = Decoration.none;
+          initial.onInspect?.(null);
+          return;
+        }
+
+        const col = pos - line.from;
+        // Include the synthetic newline so empty lines and end-of-line positions resolve their scopes.
+        const span = applyScopeEvents(
+          line.length + 1,
+          entry.startScopes,
+          entry.startClearStack,
+          entry.events,
+        ).find((s) => s.start <= col && col < s.end);
+        if (!span) {
+          this.inspectDecorations = Decoration.none;
+          initial.onInspect?.(null);
+          return;
+        }
+
+        const boundary: "^$" | "$" | null =
+          line.length === 0 ? "^$" : col === line.length ? "$" : null;
+        let token: InspectedToken | null = null;
+        if (boundary === null) {
+          const start = span.start;
+          const end = Math.min(span.end, line.length);
+          if (end > start) {
+            token = { start, end, text: line.text.slice(start, end) };
+          }
+        }
+
+        if (this.highlightInspectedToken && token) {
+          this.inspectDecorations = Decoration.set([
+            inspectTokenMark.range(line.from + token.start, line.from + token.end),
+          ]);
+        } else {
+          this.inspectDecorations = Decoration.none;
+        }
+
+        if (!initial.onInspect) return;
+
+        const scopes = span.scopes.map((id) => this.highlighter!.ir.scopes[id] ?? `#${id}`);
+        const themeMatch = this.theme.inspect(scopes);
+
         initial.onInspect({
-          line: lineIdx,
+          line: line.number - 1,
           col,
-          scopes: inspection.scopes.map((id) => scopeNames[id] ?? `#${id}`),
-          contexts: inspection.contexts.map(
-            (id) => contextNames[id]?.name ?? `ctx#${id}`,
-          ),
-          source,
+          boundary,
+          token,
+          scopes,
+          themeMatch,
+          themeForeground: this.theme.foreground ?? null,
+          themeBackground: this.theme.background ?? null,
         });
       }
-
-      handleMouseMove = (event: MouseEvent, view: EditorView): void => {
-        if (!initial.onInspect || !this.highlighter) return;
-        const pos = view.posAtCoords({ x: event.clientX, y: event.clientY });
-        if (pos == null) return;
-        this.hoverActive = true;
-        this.emitInspectAtPos(view, pos, "hover");
-      };
-
-      handleMouseLeave = (_event: MouseEvent, view: EditorView): void => {
-        if (!this.hoverActive) return;
-        this.hoverActive = false;
-        this.emitInspectAtPos(view, view.state.selection.main.head, "cursor");
-      };
     },
     {
       decorations: (plugin) => plugin.decorations,
-      eventHandlers: {
-        mousemove(event, view) {
-          this.handleMouseMove(event, view);
-        },
-        mouseleave(event, view) {
-          this.handleMouseLeave(event, view);
-        },
-      },
+      provide: (plugin) =>
+        EditorView.decorations.of((view) => view.plugin(plugin)?.inspectDecorations ?? Decoration.none),
     },
   );
 }
@@ -292,6 +326,11 @@ const baseEditorTheme = EditorView.theme(
     "&.cm-focused": {
       outline: "none",
     },
+    ".cm-inspect-token": {
+      outline: "1px solid rgba(95, 179, 179, 0.7)",
+      outlineOffset: "-1px",
+      borderRadius: "2px",
+    },
   },
   { dark: true },
 );
@@ -302,6 +341,7 @@ export interface CreateSublimeEditorOptions {
   readonly highlighter: Highlighter | null;
   readonly theme?: ThemeInput;
   readonly readOnly?: boolean;
+  readonly highlightInspectedToken?: boolean;
   readonly onChange?: (doc: string) => void;
   readonly onHighlighted?: SublimeHighlightConfig["onHighlighted"];
   readonly onInspect?: SublimeHighlightConfig["onInspect"];
@@ -314,6 +354,7 @@ export interface SublimeEditorHandle {
   setHighlighter(highlighter: Highlighter | null): void;
   setDocAndHighlighter(next: string, highlighter: Highlighter | null): void;
   setTheme(theme: ThemeInput): void;
+  setHighlightInspectedToken(enabled: boolean): void;
   jumpToLine(lineZeroBased: number): void;
   destroy(): void;
 }
@@ -332,6 +373,7 @@ export function createSublimeEditor(options: CreateSublimeEditorOptions): Sublim
     createSublimeHighlightPlugin({
       highlighter: options.highlighter,
       theme: compiledTheme,
+      highlightInspectedToken: options.highlightInspectedToken,
       onHighlighted: options.onHighlighted,
       onInspect: options.onInspect,
     }),
@@ -387,6 +429,11 @@ export function createSublimeEditor(options: CreateSublimeEditorOptions): Sublim
     setTheme(theme: ThemeInput) {
       view.dispatch({
         effects: setSublimeConfigEffect.of({ theme: compileTheme(theme) }),
+      });
+    },
+    setHighlightInspectedToken(enabled: boolean) {
+      view.dispatch({
+        effects: setSublimeConfigEffect.of({ highlightInspectedToken: enabled }),
       });
     },
     jumpToLine(lineZeroBased: number) {
