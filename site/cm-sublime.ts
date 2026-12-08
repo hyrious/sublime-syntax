@@ -355,7 +355,7 @@ export interface SublimeEditorHandle {
   setDocAndHighlighter(next: string, highlighter: Highlighter | null): void;
   setTheme(theme: ThemeInput): void;
   setHighlightInspectedToken(enabled: boolean): void;
-  jumpToLine(lineZeroBased: number): void;
+  jumpToPosition(lineZeroBased: number, column?: number, options?: { readonly focus?: boolean }): void;
   destroy(): void;
 }
 
@@ -436,14 +436,16 @@ export function createSublimeEditor(options: CreateSublimeEditorOptions): Sublim
         effects: setSublimeConfigEffect.of({ highlightInspectedToken: enabled }),
       });
     },
-    jumpToLine(lineZeroBased: number) {
-      const clamped = Math.max(1, Math.min(view.state.doc.lines, lineZeroBased + 1));
-      const line = view.state.doc.line(clamped);
+    jumpToPosition(lineZeroBased: number, column = 0, options?: { readonly focus?: boolean }) {
+      const clampedLine = Math.max(1, Math.min(view.state.doc.lines, lineZeroBased + 1));
+      const line = view.state.doc.line(clampedLine);
+      const clampedCol = Math.max(0, Math.min(line.length, column));
+      const pos = line.from + clampedCol;
       view.dispatch({
-        selection: { anchor: line.from },
-        effects: EditorView.scrollIntoView(line.from, { y: "center" }),
+        selection: { anchor: pos },
+        effects: EditorView.scrollIntoView(pos, { y: "center" }),
       });
-      view.focus();
+      if (options?.focus !== false) view.focus();
     },
     destroy() {
       view.destroy();

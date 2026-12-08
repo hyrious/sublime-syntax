@@ -5,6 +5,7 @@ import {
   extractSymbolsFromCode,
   getHighlighter,
   languages as builtInLanguages,
+  type SymbolEntry,
 } from "../src/index.ts";
 import { createSublimeEditor, type EditorInspectInfo, type SublimeEditorHandle } from "./cm-sublime.ts";
 import { SHOWCASE_SAMPLES, type ShowcaseSample } from "./samples.ts";
@@ -15,7 +16,7 @@ export interface ShowcaseCallbacks {
   readonly onThemeChange?: (themeId: string) => void;
 }
 
-type OutputMode = "html" | "ansi" | "symbols" | "usage";
+type OutputMode = "html" | "ansi" | "usage";
 
 function escapeHtml(text: string): string {
   return text
@@ -99,9 +100,19 @@ export function mountShowcase(
   let activeSampleId = SHOWCASE_SAMPLES[0]!.id;
   let activeThemeId = SITE_THEMES[0]!.id;
   let activeMode: OutputMode = "html";
-  let symbolQuery = "";
   let showRawAnsi = false;
   let lastHighlightMs = 0;
+
+  let cachedSymbolsKey = "";
+  let cachedSymbols: SymbolEntry[] = [];
+  let cachedSymbolsMs = 0;
+  let symbolsRefreshTimer: number | undefined;
+
+  let gotoOpen = false;
+  let gotoQuery = "";
+  let gotoSelectedIndex = 0;
+  let gotoFiltered: SymbolEntry[] = [];
+  let savedEditorState: { anchor: number; head: number; scrollTop: number } | null = null;
 
   const editedCodes = new Map<string, string>();
 
@@ -146,7 +157,6 @@ export function mountShowcase(
             <div class="segmented" id="sc-modes" role="tablist">
               <button type="button" data-mode="html" class="active">Code</button>
               <button type="button" data-mode="ansi">ANSI</button>
-              <button type="button" data-mode="symbols">Symbols</button>
               <button type="button" data-mode="usage">API</button>
             </div>
           </div>
@@ -156,6 +166,14 @@ export function mountShowcase(
           <span class="demo-filename" id="sc-filename"></span>
           <span class="demo-stats" id="sc-stats"></span>
           <div class="demo-meta-actions">
+            <button
+              type="button"
+              class="btn-ghost"
+              id="sc-symbols-btn"
+              aria-expanded="false"
+              aria-controls="sc-goto-symbols"
+              title="Goto Symbol (⌘⇧O / Ctrl+Shift+O)"
+            >Symbols</button>
             <button type="button" class="btn-ghost" id="sc-reset" hidden>Reset</button>
             <button type="button" class="btn-ghost" id="sc-raw-ansi" hidden>Show Raw Escapes</button>
             <button type="button" class="btn-ghost" id="sc-copy">Copy</button>
@@ -165,6 +183,25 @@ export function mountShowcase(
         <div class="demo-body" id="sc-body">
           <div class="sc-editor-wrap" id="sc-editor-wrap">
             <div class="sc-editor-host" id="sc-editor-host"></div>
+            <div
+              class="sc-goto-symbols"
+              id="sc-goto-symbols"
+              role="dialog"
+              aria-label="Goto Symbol"
+              hidden
+            >
+              <div class="sc-goto-header">
+                <input
+                  type="search"
+                  id="sc-goto-input"
+                  placeholder="Goto symbol..."
+                  autocomplete="off"
+                  spellcheck="false"
+                />
+                <span class="sc-goto-meta" id="sc-goto-meta"></span>
+              </div>
+              <ul class="sc-goto-list" id="sc-goto-list" role="listbox"></ul>
+            </div>
             <aside class="sc-inspector" id="sc-inspector" aria-label="Token inspection"></aside>
           </div>
           <div class="sc-output-host" id="sc-output-host" hidden></div>
@@ -186,7 +223,7 @@ export function mountShowcase(
             Extracts functions, classes, types, and headings directly from Sublime scopes and
             <code>.tmPreferences</code>, complete with Goto-Symbol fuzzy matching.
           </p>
-          <button type="button" class="text-link" id="sc-try-symbols">Preview Symbols tab above →</button>
+          <button type="button" class="text-link" id="sc-try-symbols">Try Goto Symbol →</button>
         </article>
         <article class="pillar">
           <h3>Custom AOT Bundles</h3>
@@ -210,6 +247,11 @@ export function mountShowcase(
   const inspector = container.querySelector<HTMLElement>("#sc-inspector")!;
   const editorHost = container.querySelector<HTMLElement>("#sc-editor-host")!;
   const outputHost = container.querySelector<HTMLElement>("#sc-output-host")!;
+  const symbolsBtn = container.querySelector<HTMLButtonElement>("#sc-symbols-btn")!;
+  const gotoPanel = container.querySelector<HTMLElement>("#sc-goto-symbols")!;
+  const gotoInput = container.querySelector<HTMLInputElement>("#sc-goto-input")!;
+  const gotoMeta = container.querySelector<HTMLElement>("#sc-goto-meta")!;
+  const gotoList = container.querySelector<HTMLUListElement>("#sc-goto-list")!;
   const resetBtn = container.querySelector<HTMLButtonElement>("#sc-reset")!;
   const copyBtn = container.querySelector<HTMLButtonElement>("#sc-copy")!;
   const rawAnsiBtn = container.querySelector<HTMLButtonElement>("#sc-raw-ansi")!;
@@ -340,12 +382,161 @@ export function mountShowcase(
       if (doc === sample.code) editedCodes.delete(sample.id);
       else editedCodes.set(sample.id, doc);
       if (activeMode === "html") updateEditorStats();
+      scheduleSymbolsRefresh();
     },
     onHighlighted: ({ ms }) => {
       lastHighlightMs = ms;
       if (activeMode === "html") updateEditorStats();
     },
   });
+
+  function refreshSymbols(force = false): void {
+    const sample = getActiveSample();
+    const code = getCurrentCode();
+    const key = `${sample.lang}\0${code}`;
+    if (!force && key === cachedSymbolsKey) return;
+    const t0 = performance.now();
+    cachedSymbols = extractSymbolsFromCode(code, { lang: sample.lang });
+    cachedSymbolsMs = performance.now() - t0;
+    cachedSymbolsKey = key;
+    symbolsBtn.textContent = `Symbols (${cachedSymbols.length})`;
+  }
+
+  function scheduleSymbolsRefresh(): void {
+    if (symbolsRefreshTimer !== undefined) window.clearTimeout(symbolsRefreshTimer);
+    symbolsRefreshTimer = window.setTimeout(() => {
+      symbolsRefreshTimer = undefined;
+      refreshSymbols();
+      if (gotoOpen) renderGotoList(false);
+    }, 150);
+  }
+
+  function previewSymbol(sym: SymbolEntry): void {
+    editor.jumpToPosition(sym.line - 1, sym.column, { focus: false });
+  }
+
+  function commitSymbol(sym: SymbolEntry): void {
+    savedEditorState = null;
+    closeGotoPanel(false, false);
+    editor.jumpToPosition(sym.line - 1, sym.column, { focus: true });
+  }
+
+  function restoreSavedEditorState(): void {
+    if (!savedEditorState) return;
+    const docLen = editor.view.state.doc.length;
+    const anchor = Math.max(0, Math.min(docLen, savedEditorState.anchor));
+    const head = Math.max(0, Math.min(docLen, savedEditorState.head));
+    editor.view.dispatch({ selection: { anchor, head } });
+    editor.view.scrollDOM.scrollTop = savedEditorState.scrollTop;
+  }
+
+  function updateGotoSelectionVisual(): void {
+    const items = gotoList.querySelectorAll<HTMLLIElement>("li[data-index]");
+    for (let i = 0; i < items.length; i++) {
+      const li = items[i]!;
+      const selected = i === gotoSelectedIndex;
+      li.classList.toggle("is-selected", selected);
+      li.setAttribute("aria-selected", String(selected));
+      if (selected) {
+        li.scrollIntoView({ block: "nearest" });
+      }
+    }
+  }
+
+  function renderGotoList(previewActive: boolean): void {
+    const trimmed = gotoQuery.trim();
+    const upper = trimmed.toUpperCase();
+    gotoFiltered = trimmed
+      ? cachedSymbols
+          .map((sym) => ({
+            sym,
+            score: fuzzyMatchScore(upper, sym.name, sym.name.toUpperCase()),
+          }))
+          .filter((x) => x.score > -Infinity)
+          .sort((a, b) => b.score - a.score)
+          .map((x) => x.sym)
+      : cachedSymbols;
+
+    gotoSelectedIndex = Math.min(gotoSelectedIndex, Math.max(0, gotoFiltered.length - 1));
+    gotoMeta.textContent = `${gotoFiltered.length}/${cachedSymbols.length} · ${cachedSymbolsMs.toFixed(2)} ms`;
+
+    gotoList.replaceChildren();
+    if (gotoFiltered.length === 0) {
+      const empty = document.createElement("li");
+      empty.className = "sc-goto-empty";
+      empty.textContent =
+        cachedSymbols.length === 0
+          ? "No symbols extracted for this language."
+          : "No matching symbols.";
+      gotoList.appendChild(empty);
+      return;
+    }
+
+    for (let i = 0; i < gotoFiltered.length; i++) {
+      const sym = gotoFiltered[i]!;
+      const li = document.createElement("li");
+      li.setAttribute("role", "option");
+      li.dataset.index = String(i);
+      const selected = i === gotoSelectedIndex;
+      if (selected) li.className = "is-selected";
+      li.setAttribute("aria-selected", String(selected));
+
+      const kind = document.createElement("span");
+      kind.className = "sym-kind";
+      kind.textContent = sym.kind ?? "sym";
+
+      const name = document.createElement("span");
+      name.className = "sym-name";
+      name.textContent = sym.name;
+
+      const loc = document.createElement("span");
+      loc.className = "sym-loc";
+      loc.textContent = `L${sym.line}`;
+
+      li.append(kind, name, loc);
+      gotoList.appendChild(li);
+    }
+
+    if (previewActive && gotoFiltered[gotoSelectedIndex]) {
+      previewSymbol(gotoFiltered[gotoSelectedIndex]!);
+    }
+  }
+
+  function openGotoPanel(): void {
+    if (activeMode !== "html") {
+      activeMode = "html";
+      render();
+    }
+    refreshSymbols();
+    if (!gotoOpen) {
+      const sel = editor.view.state.selection.main;
+      savedEditorState = {
+        anchor: sel.anchor,
+        head: sel.head,
+        scrollTop: editor.view.scrollDOM.scrollTop,
+      };
+    }
+    gotoOpen = true;
+    gotoQuery = "";
+    gotoSelectedIndex = 0;
+    gotoInput.value = "";
+    gotoPanel.hidden = false;
+    symbolsBtn.classList.add("active");
+    symbolsBtn.setAttribute("aria-expanded", "true");
+    renderGotoList(false);
+    gotoInput.focus();
+  }
+
+  function closeGotoPanel(restore = false, focusEditor = false): void {
+    if (!gotoOpen) return;
+    gotoOpen = false;
+    gotoPanel.hidden = true;
+    symbolsBtn.classList.remove("active");
+    symbolsBtn.setAttribute("aria-expanded", "false");
+    if (restore) restoreSavedEditorState();
+    savedEditorState = null;
+    if (focusEditor) editor.view.focus();
+  }
 
   for (const sample of SHOWCASE_SAMPLES) {
     const btn = document.createElement("button");
@@ -354,8 +545,10 @@ export function mountShowcase(
     btn.dataset.id = sample.id;
     btn.textContent = sample.label;
     btn.addEventListener("click", () => {
+      closeGotoPanel(false, false);
       activeSampleId = sample.id;
       syncEditorToSample();
+      refreshSymbols();
       render();
     });
     langsEl.appendChild(btn);
@@ -394,14 +587,76 @@ export function mountShowcase(
   modesEl.addEventListener("click", (e) => {
     const btn = (e.target as HTMLElement).closest<HTMLButtonElement>("button[data-mode]");
     if (!btn) return;
-    activeMode = btn.dataset.mode as OutputMode;
+    const nextMode = btn.dataset.mode as OutputMode;
+    if (nextMode !== "html") closeGotoPanel(false, false);
+    activeMode = nextMode;
     render();
+  });
+
+  symbolsBtn.addEventListener("click", () => {
+    if (gotoOpen) closeGotoPanel(true, true);
+    else openGotoPanel();
+  });
+
+  gotoInput.addEventListener("input", () => {
+    gotoQuery = gotoInput.value;
+    gotoSelectedIndex = 0;
+    renderGotoList(gotoQuery.trim().length > 0);
+  });
+
+  gotoInput.addEventListener("keydown", (e) => {
+    if (e.key === "ArrowDown") {
+      e.preventDefault();
+      if (gotoFiltered.length === 0) return;
+      gotoSelectedIndex = (gotoSelectedIndex + 1) % gotoFiltered.length;
+      updateGotoSelectionVisual();
+      previewSymbol(gotoFiltered[gotoSelectedIndex]!);
+    } else if (e.key === "ArrowUp") {
+      e.preventDefault();
+      if (gotoFiltered.length === 0) return;
+      gotoSelectedIndex = (gotoSelectedIndex - 1 + gotoFiltered.length) % gotoFiltered.length;
+      updateGotoSelectionVisual();
+      previewSymbol(gotoFiltered[gotoSelectedIndex]!);
+    } else if (e.key === "Enter") {
+      e.preventDefault();
+      const target = gotoFiltered[gotoSelectedIndex];
+      if (target) commitSymbol(target);
+    } else if (e.key === "Escape") {
+      e.preventDefault();
+      closeGotoPanel(true, true);
+    }
+  });
+
+  gotoList.addEventListener("click", (e) => {
+    const li = (e.target as HTMLElement).closest<HTMLLIElement>("li[data-index]");
+    if (!li) return;
+    const idx = Number.parseInt(li.dataset.index ?? "", 10);
+    const target = gotoFiltered[idx];
+    if (target) commitSymbol(target);
+  });
+
+  document.addEventListener("pointerdown", (e) => {
+    if (!gotoOpen) return;
+    const target = e.target as Node;
+    if (gotoPanel.contains(target) || symbolsBtn.contains(target)) return;
+    closeGotoPanel(false, false);
+  });
+
+  container.addEventListener("keydown", (e) => {
+    if ((e.metaKey || e.ctrlKey) && e.shiftKey && e.key.toLowerCase() === "o") {
+      if (activeMode !== "html") return;
+      e.preventDefault();
+      if (gotoOpen) closeGotoPanel(true, true);
+      else openGotoPanel();
+    }
   });
 
   resetBtn.addEventListener("click", () => {
     const sample = getActiveSample();
     editedCodes.delete(sample.id);
     editor.setDoc(sample.code);
+    refreshSymbols();
+    if (gotoOpen) renderGotoList(false);
     render();
   });
 
@@ -432,9 +687,7 @@ export function mountShowcase(
         const text =
           activeMode === "ansi"
             ? codeToAnsi(code, { lang: sample.lang, theme: themeEntry.scheme })
-            : activeMode === "symbols"
-              ? JSON.stringify(extractSymbolsFromCode(code, { lang: sample.lang }), null, 2)
-              : buildUsageSnippet(sample, themeEntry.id);
+            : buildUsageSnippet(sample, themeEntry.id);
         await navigator.clipboard.writeText(text);
       }
       copyBtn.textContent = "Copied";
@@ -454,9 +707,8 @@ export function mountShowcase(
       return;
     }
     if ((e.target as HTMLElement).closest("#sc-try-symbols")) {
-      activeMode = "symbols";
-      render();
       container.querySelector(".demo-frame")?.scrollIntoView({ behavior: "smooth", block: "start" });
+      openGotoPanel();
     }
   });
 
@@ -472,6 +724,7 @@ export function mountShowcase(
       btn.classList.toggle("active", btn.dataset.mode === activeMode);
     }
     themeSelect.value = themeEntry.id;
+    symbolsBtn.hidden = activeMode !== "html";
     rawAnsiBtn.hidden = activeMode !== "ansi";
     copyBtn.textContent = activeMode === "html" ? "Copy HTML" : "Copy";
     filenameEl.textContent = `${sample.filename} · ${sample.lang}`;
@@ -510,62 +763,6 @@ export function mountShowcase(
           </div>
         `;
       }
-    } else if (activeMode === "symbols") {
-      const t0 = performance.now();
-      const allSymbols = extractSymbolsFromCode(code, { lang: sample.lang });
-      const ms = performance.now() - t0;
-      const trimmedQuery = symbolQuery.trim();
-      const upperQuery = trimmedQuery.toUpperCase();
-      const filtered = trimmedQuery
-        ? allSymbols
-            .map((sym) => ({
-              sym,
-              score: fuzzyMatchScore(upperQuery, sym.name, sym.name.toUpperCase()),
-            }))
-            .filter((x) => x.score > -Infinity)
-            .sort((a, b) => b.score - a.score)
-            .map((x) => x.sym)
-        : allSymbols;
-
-      statsEl.textContent = `${allSymbols.length} symbols extracted in ${ms.toFixed(2)} ms`;
-      outputHost.className = "sc-output-host mode-symbols";
-
-      outputHost.innerHTML = `
-        <div class="symbols-panel">
-          <div class="symbols-search-row">
-            <input type="search" id="sc-sym-input" placeholder="Fuzzy filter symbols (e.g. fetch, Pool, chunk)..." value="${escapeHtml(symbolQuery)}" />
-            <span class="symbols-count">${filtered.length} / ${allSymbols.length}</span>
-          </div>
-          ${
-            filtered.length === 0
-              ? `<div class="symbols-empty">No symbols matched${allSymbols.length === 0 ? " for this language" : ""}.</div>`
-              : `<ul class="symbols-list">${filtered
-                  .map(
-                    (s) => `
-                <li>
-                  <span class="sym-kind">${escapeHtml(s.kind ?? "sym")}</span>
-                  <span class="sym-name">${escapeHtml(s.name)}</span>
-                  <span class="sym-loc">L${s.line + 1}:${s.column + 1}</span>
-                </li>`,
-                  )
-                  .join("")}</ul>`
-          }
-        </div>
-      `;
-
-      const input = outputHost.querySelector<HTMLInputElement>("#sc-sym-input");
-      if (input) {
-        input.addEventListener("input", () => {
-          symbolQuery = input.value;
-          const pos = input.selectionStart ?? symbolQuery.length;
-          render();
-          const nextInput = outputHost.querySelector<HTMLInputElement>("#sc-sym-input");
-          if (nextInput) {
-            nextInput.focus();
-            nextInput.setSelectionRange(pos, pos);
-          }
-        });
-      }
     } else {
       const usage = buildUsageSnippet(sample, themeEntry.id);
       const html = codeToHtml(usage, {
@@ -579,6 +776,7 @@ export function mountShowcase(
   }
 
   applyTheme();
+  refreshSymbols();
   render();
 
   return {
