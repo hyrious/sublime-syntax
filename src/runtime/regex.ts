@@ -1,4 +1,5 @@
 import type { CompiledRegex, EmulatedRegexOptions, RegexId } from "../ir.ts";
+import { advanceCodePoint } from "./string.ts";
 
 export interface RegexMatch {
   readonly start: number;
@@ -150,11 +151,13 @@ export class RegexRunner {
   private readonly anchored: Uint8Array;
   private readonly backrefTemplates: (BackrefTemplate | null)[];
   private readonly backrefCache = new Map<string, RegExp>();
-  // Per-line match cache using generation counters to avoid per-line allocations.
-  private lineGen = 0;
-  private readonly cacheGen: Int32Array;
-  private readonly cacheStart: Int32Array;
+  // Only origin-independent searches are cacheable: `\G` clip emulation and sticky regexes answer
+  // differently from different cursors, and dynamic backreferences depend on caller-provided captures.
+  private readonly cacheable: Uint8Array;
+  private readonly cacheGeneration: Uint32Array;
+  private readonly cacheCursor: Int32Array;
   private readonly cacheMatch: (RegexMatch | null)[];
+  private generation = 0;
 
   constructor(compiled: readonly RuntimeRegexEntry[]) {
     const n = compiled.length;
@@ -162,6 +165,12 @@ export class RegexRunner {
     this.emulations = new Array(n);
     this.anchored = new Uint8Array(n);
     this.backrefTemplates = new Array(n);
+    this.cacheable = new Uint8Array(n);
+    // One slot per (regex, skipEmpty) pair: an empty-match skip changes the result, so the two
+    // search modes of the same regex must not share a slot.
+    this.cacheGeneration = new Uint32Array(n * 2);
+    this.cacheCursor = new Int32Array(n * 2);
+    this.cacheMatch = new Array(n * 2).fill(null);
 
     for (let i = 0; i < n; i++) {
       const entry = compiled[i];
@@ -190,11 +199,21 @@ export class RegexRunner {
         }
       }
       this.backrefTemplates[i] = parseBackrefTemplate(this.regexes[i]);
+      const re = this.regexes[i];
+      if (re.global && !re.sticky && !this.emulations[i]?.clipSearch && this.backrefTemplates[i] == null) {
+        this.cacheable[i] = 1;
+      }
     }
+  }
 
-    this.cacheGen = new Int32Array(n);
-    this.cacheStart = new Int32Array(n);
-    this.cacheMatch = new Array(n).fill(null);
+  // Invalidate the previous line's cached searches. Rewinding within a line must not call this:
+  // the validity check in `search` already rejects cursors before the original one.
+  beginLine(): void {
+    this.generation++;
+    if (this.generation > 0xffffffff) {
+      this.cacheGeneration.fill(0);
+      this.generation = 1;
+    }
   }
 
   isBackrefRegex(regexId: RegexId): boolean {
@@ -228,14 +247,6 @@ export class RegexRunner {
     return compiled;
   }
 
-  beginLine(): void {
-    this.lineGen++;
-    if (this.lineGen >= 0x7fffffff) {
-      this.cacheGen.fill(0);
-      this.lineGen = 1;
-    }
-  }
-
   // Test whether `regexId` matches anywhere in `target` (used for `first_line_match`).
   test(regexId: RegexId, target: string): boolean {
     const re = this.regexes[regexId];
@@ -244,6 +255,7 @@ export class RegexRunner {
   }
 
   // Search for the earliest match of `regexId` in `target` at or after `cursor`.
+  // Pass `isFullLine` only when `target` is the whole line; slices bypass the per-line cache.
   // When `skipEmpty` is true (patterns with no action), zero-width matches are skipped so they
   // cannot shadow subsequent non-empty patterns at the same position.
   search(
@@ -259,15 +271,14 @@ export class RegexRunner {
     }
 
     const tpl = this.backrefTemplates[regexId];
-
-    if (tpl == null && isFullLine && this.cacheGen[regexId] == this.lineGen) {
-      const cached = this.cacheMatch[regexId];
-      if (cached == null) {
-        return null;
-      }
-      if (this.cacheStart[regexId] >= cursor && (!skipEmpty || cached.end > cached.start)) {
-        return cached;
-      }
+    const slot = regexId * 2 + (skipEmpty ? 1 : 0);
+    const canCache = isFullLine && this.cacheable[regexId] == 1;
+    if (canCache && this.cacheGeneration[slot] == this.generation && cursor >= this.cacheCursor[slot]) {
+      const cached = this.cacheMatch[slot];
+      // A global search from an earlier cursor cannot see more than one from a later cursor, so a
+      // cached result is only answerable while the new cursor stays at or before its match. Past
+      // that point the match is not the earliest one anymore and the regex must run again.
+      if (cached == null || cursor <= cached.start) return cached;
     }
 
     const re = tpl != null ? this.instantiateBackrefRegex(regexId, tpl, backrefs) : this.regexes[regexId];
@@ -292,7 +303,7 @@ export class RegexRunner {
         break;
       }
       const emptyPos = execResult.index + offset;
-      searchPos = emptyPos + 1;
+      searchPos = advanceCodePoint(target, emptyPos);
       execResult = null;
     }
 
@@ -324,12 +335,11 @@ export class RegexRunner {
       match = { start, end, indices };
     }
 
-    if (tpl == null && isFullLine) {
-      this.cacheGen[regexId] = this.lineGen;
-      this.cacheStart[regexId] = match != null ? match.start : -1;
-      this.cacheMatch[regexId] = match;
+    if (canCache) {
+      this.cacheGeneration[slot] = this.generation;
+      this.cacheCursor[slot] = cursor;
+      this.cacheMatch[slot] = match;
     }
-
     return match;
   }
 }

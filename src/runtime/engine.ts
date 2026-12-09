@@ -9,6 +9,7 @@ import type {
   ScopeId,
 } from "../ir.ts";
 import { RegexRunner, type RegexMatch, type RuntimeRegexEntry } from "./regex.ts";
+import { advanceCodePoint } from "./string.ts";
 
 export interface EmbedEscape {
   readonly escapeRegex: RegexId;
@@ -38,6 +39,8 @@ export interface BranchPoint {
   readonly line: number;
   readonly cursor: number;
   readonly stateSnapshot: ParserState;
+  // Decisions already rejected at match.start before this branch was entered.
+  readonly skippedPatterns: readonly MatchPattern[];
   readonly prefixEvents: ScopeEvent[];
   readonly withPrototype: ContextId | undefined;
   readonly inheritedDynamicProtos: ContextId[];
@@ -52,7 +55,7 @@ export interface RewindRequest {
   readonly cursor: number;
   readonly state: ParserState;
   readonly prefixEvents: ScopeEvent[];
-  readonly skipPattern: MatchPattern | undefined;
+  readonly skippedPatterns: readonly MatchPattern[];
 }
 
 export interface ParserState {
@@ -61,13 +64,17 @@ export interface ParserState {
   clearStack: ScopeId[][];
   embedEscapes: EmbedEscape[];
   branchPoints: BranchPoint[];
+  // Rewinds already spent per branch anchor line. Deliberately outside the branch snapshot: a rewind
+  // restores contexts and events but must not give the anchor line a fresh budget. Pruned with the
+  // branch points it belongs to.
+  branchRewinds: Map<number, number>;
   line: number;
 }
 
 export interface ResumeContext {
   readonly cursor: number;
   readonly prefixEvents: ScopeEvent[];
-  readonly skipPattern: MatchPattern | undefined;
+  readonly skippedPatterns: readonly MatchPattern[];
 }
 
 export interface HighlightLineResult {
@@ -140,10 +147,12 @@ interface ActiveCapture {
 const MAX_STACK_DEPTH = 128;
 const MAX_ZERO_WIDTH_STEPS = 64;
 const MAX_BRANCH_REWIND_LINES = 128;
+// Per anchor line, counted across replays so re-entering the same line cannot reset it. Exceeding it
+// drops the branch point instead of spinning on a fail loop.
 const MAX_BRANCH_REWINDS_PER_LINE = 256;
 
 // Drop live branch points anchored at the current (line, cursor) when escaping a zero-width
-// cycle via forced `cursor++`, so a subsequent `fail` cannot rewind back into the stuck cycle.
+// cycle via a forced character advance, so a subsequent `fail` cannot rewind back into the stuck cycle.
 function pruneSameCursorBranchPoints(state: ParserState, cursor: number): void {
   const bps = state.branchPoints;
   for (let i = bps.length - 1; i >= 0; i--) {
@@ -154,7 +163,7 @@ function pruneSameCursorBranchPoints(state: ParserState, cursor: number): void {
   }
 }
 
-function cloneState(state: ParserState): ParserState {
+function cloneState(state: ParserState, branchRewinds = state.branchRewinds): ParserState {
   return {
     contextStack: state.contextStack.map((f) => ({
       syntaxId: f.syntaxId,
@@ -171,6 +180,7 @@ function cloneState(state: ParserState): ParserState {
     clearStack: state.clearStack.map((s) => s.slice()),
     embedEscapes: state.embedEscapes.slice(),
     branchPoints: state.branchPoints.slice(),
+    branchRewinds: new Map(branchRewinds),
     line: state.line,
   };
 }
@@ -578,6 +588,7 @@ export class RuntimeHighlighter implements Highlighter {
       clearStack,
       embedEscapes: [],
       branchPoints: [],
+      branchRewinds: new Map(),
       line: 0,
     };
   }
@@ -618,7 +629,7 @@ export class RuntimeHighlighter implements Highlighter {
         pendingResume = {
           cursor: res.rewind.cursor,
           prefixEvents: res.rewind.prefixEvents,
-          skipPattern: res.rewind.skipPattern,
+          skippedPatterns: res.rewind.skippedPatterns,
         };
         continue;
       }
@@ -691,12 +702,11 @@ export class RuntimeHighlighter implements Highlighter {
     let nonConsumingPushCursor = -1;
     let nonConsumingPushPre = -1;
     let nonConsumingPushPost = -1;
-    let lineBranchRewinds = 0;
     let skippedAtCursor = -1;
     let skippedPatterns: MatchPattern[] | null = null;
-    if (resume?.skipPattern != null) {
+    if (resume != null && resume.skippedPatterns.length > 0) {
       skippedAtCursor = cursor;
-      skippedPatterns = [resume.skipPattern];
+      skippedPatterns = resume.skippedPatterns.slice();
     }
 
     while (cursor <= line.length) {
@@ -819,7 +829,7 @@ export class RuntimeHighlighter implements Highlighter {
           zeroWidthSteps++;
           if (zeroWidthSteps > MAX_ZERO_WIDTH_STEPS) {
             pruneSameCursorBranchPoints(state, cursor);
-            cursor++;
+            cursor = advanceCodePoint(line, cursor);
             zeroWidthSteps = 0;
           }
         } else {
@@ -841,7 +851,7 @@ export class RuntimeHighlighter implements Highlighter {
 
       // Reject zero-width match with no action to guarantee termination.
       if (end == start && action == null) {
-        cursor = start + 1;
+        cursor = advanceCodePoint(line, start);
         zeroWidthSteps = 0;
         continue;
       }
@@ -851,7 +861,7 @@ export class RuntimeHighlighter implements Highlighter {
       // inner contexts that already popped stay popped and the next token can match.
       if (winnerWouldLoop) {
         pruneSameCursorBranchPoints(state, cursor);
-        cursor++;
+        cursor = advanceCodePoint(line, cursor);
         zeroWidthSteps = 0;
         nonConsumingPushCursor = -1;
         nonConsumingPushPre = -1;
@@ -1139,6 +1149,8 @@ export class RuntimeHighlighter implements Highlighter {
             line: state.line,
             cursor: end,
             stateSnapshot: snapshot,
+            // Only a match starting where those patterns were rejected inherits the skip set.
+            skippedPatterns: skippedPatterns != null && start == cursor ? skippedPatterns.slice() : [],
             prefixEvents: events.slice(),
             withPrototype: pattern.withPrototype,
             inheritedDynamicProtos,
@@ -1183,7 +1195,13 @@ export class RuntimeHighlighter implements Highlighter {
           const bp = state.branchPoints[bpIdx];
           const lineDist = state.line - bp.line;
           const sameLine = bp.line == state.line;
-          const withinRewindBudget = lineDist <= MAX_BRANCH_REWIND_LINES && (!sameLine || lineBranchRewinds < MAX_BRANCH_REWINDS_PER_LINE);
+          const rewinds = state.branchRewinds.get(bp.line) ?? 0;
+          // Counted against the anchor line, and cross-line rewinds count too: each one replays every
+          // line in between.
+          const withinRewindBudget = lineDist <= MAX_BRANCH_REWIND_LINES && rewinds < MAX_BRANCH_REWINDS_PER_LINE;
+          if (withinRewindBudget) {
+            state.branchRewinds.set(bp.line, rewinds + 1);
+          }
           if (bp.nextAlternative < bp.alternatives.length && withinRewindBudget) {
             const nextAltId = bp.alternatives[bp.nextAlternative];
             const updatedBp: BranchPoint = {
@@ -1193,6 +1211,7 @@ export class RuntimeHighlighter implements Highlighter {
               line: bp.line,
               cursor: bp.cursor,
               stateSnapshot: bp.stateSnapshot,
+              skippedPatterns: bp.skippedPatterns,
               prefixEvents: bp.prefixEvents,
               withPrototype: bp.withPrototype,
               inheritedDynamicProtos: bp.inheritedDynamicProtos,
@@ -1202,7 +1221,7 @@ export class RuntimeHighlighter implements Highlighter {
               backrefs: bp.backrefs,
             };
 
-            const restoredState = cloneState(bp.stateSnapshot);
+            const restoredState = cloneState(bp.stateSnapshot, state.branchRewinds);
             restoredState.branchPoints.push(updatedBp);
 
             const restoredEvents = bp.prefixEvents.slice();
@@ -1224,7 +1243,6 @@ export class RuntimeHighlighter implements Highlighter {
             pushScopes(restoredState, restoredEvents, bp.cursor, nextCtx.metaContentScope);
 
             if (sameLine) {
-              lineBranchRewinds++;
               state = restoredState;
               events.length = 0;
               for (let j = 0; j < restoredEvents.length; j++) {
@@ -1237,11 +1255,19 @@ export class RuntimeHighlighter implements Highlighter {
                 }
               }
               cursor = bp.cursor;
+              // A zero-width branch rewinds onto the position where those patterns were rejected, so
+              // they stay skipped. A consuming branch lands past it and the set no longer applies.
+              if (bp.cursor == bp.match.start) {
+                skippedAtCursor = cursor;
+                skippedPatterns = bp.skippedPatterns.slice();
+              } else {
+                skippedAtCursor = -1;
+                skippedPatterns = null;
+              }
               zeroWidthSteps = 0;
               nonConsumingPushCursor = -1;
               nonConsumingPushPre = -1;
               nonConsumingPushPost = -1;
-              runner.beginLine();
               continue;
             } else {
               return {
@@ -1252,20 +1278,19 @@ export class RuntimeHighlighter implements Highlighter {
                   cursor: bp.cursor,
                   state: restoredState,
                   prefixEvents: restoredEvents,
-                  skipPattern: undefined,
+                  skippedPatterns: bp.cursor == bp.match.start ? bp.skippedPatterns : [],
                 },
               };
             }
           } else if (withinRewindBudget) {
             // All branch alternatives exhausted: rewind to before the branch match and
             // skip the failed branch pattern at `bp.match.start` so subsequent rules can match.
-            const restoredState = cloneState(bp.stateSnapshot);
+            const restoredState = cloneState(bp.stateSnapshot, state.branchRewinds);
             const restoredEvents = bp.prefixEvents.slice();
             const savedCtxPrefix = branchContextPrefixes?.get(bp);
             const restoredContextEvents = contextEvents != null ? (savedCtxPrefix?.slice() ?? []) : undefined;
 
             if (sameLine) {
-              lineBranchRewinds++;
               state = restoredState;
               events.length = 0;
               for (let j = 0; j < restoredEvents.length; j++) {
@@ -1278,17 +1303,12 @@ export class RuntimeHighlighter implements Highlighter {
                 }
               }
               cursor = bp.match.start;
-              if (skippedAtCursor == cursor && skippedPatterns != null) {
-                skippedPatterns.push(bp.pattern);
-              } else {
-                skippedAtCursor = cursor;
-                skippedPatterns = [bp.pattern];
-              }
+              skippedAtCursor = cursor;
+              skippedPatterns = [...bp.skippedPatterns, bp.pattern];
               zeroWidthSteps = 0;
               nonConsumingPushCursor = -1;
               nonConsumingPushPre = -1;
               nonConsumingPushPost = -1;
-              runner.beginLine();
               continue;
             } else {
               return {
@@ -1299,7 +1319,7 @@ export class RuntimeHighlighter implements Highlighter {
                   cursor: bp.match.start,
                   state: restoredState,
                   prefixEvents: restoredEvents,
-                  skipPattern: bp.pattern,
+                  skippedPatterns: [...bp.skippedPatterns, bp.pattern],
                 },
               };
             }
@@ -1319,7 +1339,7 @@ export class RuntimeHighlighter implements Highlighter {
         zeroWidthSteps++;
         if (zeroWidthSteps > MAX_ZERO_WIDTH_STEPS) {
           pruneSameCursorBranchPoints(state, cursor);
-          cursor++;
+          cursor = advanceCodePoint(line, cursor);
           zeroWidthSteps = 0;
           nonConsumingPushCursor = -1;
           nonConsumingPushPre = -1;
@@ -1335,8 +1355,13 @@ export class RuntimeHighlighter implements Highlighter {
     }
 
     state.line++;
+    const minLine = state.line - MAX_BRANCH_REWIND_LINES;
+    if (state.branchRewinds.size > 0) {
+      for (const anchorLine of state.branchRewinds.keys()) {
+        if (anchorLine < minLine) state.branchRewinds.delete(anchorLine);
+      }
+    }
     if (state.branchPoints.length > 0) {
-      const minLine = state.line - MAX_BRANCH_REWIND_LINES;
       let keepFrom = 0;
       while (keepFrom < state.branchPoints.length && state.branchPoints[keepFrom].line < minLine) {
         keepFrom++;
