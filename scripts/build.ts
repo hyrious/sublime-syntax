@@ -1,6 +1,5 @@
 import { execSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { stripTypeScriptTypes } from "node:module";
 import { resolve } from "node:path";
 
 const DIST = resolve("dist");
@@ -36,14 +35,6 @@ if (existsSync(prebuiltSrcDts)) {
   );
 }
 
-// 4. Emit CLI (bin/cli.ts -> dist/cli.js) as plain executable ESM JS.
-const cliSrc = readFileSync(resolve("bin/cli.ts"), "utf8");
-const cliJs = stripTypeScriptTypes(cliSrc, { mode: "strip" }).replace(
-  /(from\s+["'])\.\.\/src\/([^"']+)\.ts(["'])/g,
-  "$1./$2.js$3",
-);
-const cliOut = resolve(DIST, "cli.js");
-writeFileSync(cliOut, cliJs, "utf8");
-chmodSync(cliOut, 0o755);
+chmodSync(resolve(DIST, "cli.js"), 0o755);
 
 console.log("Built dist/ successfully.");

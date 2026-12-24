@@ -1,5 +1,6 @@
 <h1>
   <img align="right" alt="100% AI-generated" src="https://img.shields.io/badge/100%25%20AI--generated-000000?style=flat-square">
+  <a href="./LICENSE.md"><img align="right" alt="License: Unlicense" src="https://img.shields.io/badge/license-Unlicense-blue?style=flat-square"></a>
   @hyrious/sublime-syntax
 </h1>
 
@@ -265,9 +266,6 @@ node examples/index-files.ts
 
 ## License
 
-[Unlicense](./LICENSE.txt) (Public Domain) — no attribution or license bundling required for this project's own code (runtime, compiler, indexer, etc.).
+This project's original code is released under the [Unlicense](./LICENSE.md).
 
-> [!NOTE]
-> The built-in theme is compiled from Mariana by Sublime HQ Pty Ltd and Dmitri Voronianski.
->
-> The precompiled bundle in `src/prebuilt/engine.js` is compiled from official [`sublimehq/Packages`](https://github.com/sublimehq/Packages) syntax definitions, which are licensed under the MIT License upstream.
+The runtime's capture mapping and index remapping are based on [`oniguruma-to-es`](https://github.com/slevithan/oniguruma-to-es) (MIT). The built-in grammars come from [SublimeHQ/Packages](https://github.com/sublimehq/Packages/blob/master/LICENSE), where individual files may carry their own licenses. The built-in theme is compiled from Mariana by Sublime HQ Pty Ltd and Dmitri Voronianski.

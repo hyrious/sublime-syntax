@@ -20,6 +20,8 @@ interface EmulationState {
   readonly captureMap: Map<number, CaptureRule> | null;
 }
 
+// Capture mapping and remapIndices follow EmulatedRegExp from oniguruma-to-es.
+// See LICENSE.md for Steven Levithan's MIT license.
 function buildEmulationState(options: EmulatedRegexOptions): EmulationState | null {
   const clipSearch = options.strategy === "clip_search";
   const hasHidden = options.hiddenCaptures != null && options.hiddenCaptures.length > 0;

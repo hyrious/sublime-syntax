@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { describe, expect, it } from "vitest";
-import { runCli } from "../bin/cli.ts";
+import { runCli } from "../src/cli.ts";
 import { selectLanguages } from "../src/compiler/index.ts";
 import { createEngine, createProjectIndexFor, type SyntaxEngine } from "../src/core.ts";
 import { data, engine } from "../src/index.ts";

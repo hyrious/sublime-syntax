@@ -5,10 +5,10 @@ import { parseArgs } from "node:util";
 import {
   emitEngineModule,
   type EngineFeature,
-} from "../src/compiler/codegen.ts";
-import { compileEngine } from "../src/compiler/linker.ts";
-import { selectLanguages } from "../src/compiler/subset.ts";
-import { data } from "../src/prebuilt/engine.js";
+} from "./compiler/codegen.ts";
+import { compileEngine } from "./compiler/linker.ts";
+import { selectLanguages } from "./compiler/subset.ts";
+import { data } from "./prebuilt/engine.js";
 
 const HELP = `Usage:
   sublime-syntax bundle <languages...> -o <output> [options]

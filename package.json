@@ -38,7 +38,7 @@
     "build": "node scripts/build.ts",
     "build:packages": "node scripts/build-packages.ts",
     "build:site-assets": "node scripts/build-site-assets.ts",
-    "build:pages": "node scripts/build-site-assets.ts && vite build --base=./ --outDir=dist-pages",
+    "build:pages": "node scripts/build-site-assets.ts && node scripts/build-pages.ts",
     "test": "vitest run",
     "test:packages": "node scripts/test-packages.ts",
     "typecheck": "tsc --noEmit && tsc -p scripts/tsconfig.json --noEmit && tsc -p site/tsconfig.json --noEmit",

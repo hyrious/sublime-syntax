@@ -1,4 +1,4 @@
-// Lucide via @iconify-json/lucide 1.2.169. See public/lucide-license.txt.
+// Lucide via @iconify-json/lucide 1.2.169. See site/LICENSE.md.
 const paths = {
   "command": "M15 6v12a3 3 0 1 0 3-3H6a3 3 0 1 0 3 3V6a3 3 0 1 0-3 3h12a3 3 0 1 0-3-3",
   "option": "M14 3h7M3 3h5.28a1 1 0 0 1 .948.684l5.544 16.632a1 1 0 0 0 .949.684H21",

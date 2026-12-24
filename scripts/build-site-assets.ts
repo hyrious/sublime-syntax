@@ -233,7 +233,9 @@ async function buildCoreRuntimeTemplate(): Promise<void> {
     },
   });
 
-  const bundle = readFileSync(join(tmpOut, "core.iife.js"), "utf8").trim();
+  const notices = readFileSync("LICENSE.md", "utf8");
+  const runtime = readFileSync(join(tmpOut, "core.iife.js"), "utf8").trim();
+  const bundle = `/*!\n${notices}*/\n${runtime}`;
   rmSync(tmpOut, { recursive: true, force: true });
 
   const outPath = join(SITE_CACHE_DIR, "core-runtime.txt");
