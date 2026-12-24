@@ -5,6 +5,7 @@ import { icon } from "./icons.ts";
 import { engine, getHighlighter, resolveLanguage, type SymbolEntry } from "../src/index.ts";
 import { createSublimeEditor, type EditorInspectInfo, type SublimeEditorHandle } from "./cm-sublime.ts";
 import { editorCommand } from "./editor-commands.ts";
+import { formatFilename, formatSource, formatTransaction } from "./editor-format.ts";
 import { createPicker } from "./editor-picker.ts";
 import { SHOWCASE_SAMPLES } from "./samples.ts";
 import { renderInspect } from "./scope-inspector.ts";
@@ -16,6 +17,7 @@ interface Tab {
   lang: string;
   host: HTMLElement;
   editor: SublimeEditorHandle;
+  formatting?: Promise<string>;
   symbols: readonly SymbolEntry[];
   info: EditorInspectInfo | null;
 }
@@ -29,6 +31,7 @@ const commonLanguages = [
 const mac = /Mac|iPhone|iPad/.test(navigator.platform);
 const platform = mac ? "mac" : navigator.platform.startsWith("Win") ? "windows" : "linux";
 const mod = mac ? "Command+" : "Ctrl+";
+const formatKey = mac ? "Shift+Option+F" : "Shift+Alt+F";
 const inspectKey = mac ? "Command+Option+P" : "Ctrl+Alt+Shift+P";
 
 function shortcut(keys: string) {
@@ -47,6 +50,7 @@ export function mountEditor(container: HTMLElement) {
       <header class="ed-head">
         <div class="ed-tabs"></div>
         <button class="ed-add" title="New file (${mod}N)" aria-label="New file">${icon("plus")}</button>
+        <button class="ed-format" title="Format document (${formatKey} or ${mod}S)">Format ${shortcut(mac ? "Command+S" : formatKey)}</button>
         <button class="ed-files" title="Go to file (${mod}P)">Files ${shortcut(mod + "P")}</button>
       </header>
       <div class="ed-body">
@@ -62,6 +66,7 @@ export function mountEditor(container: HTMLElement) {
         <button class="ed-local" title="Go to symbol (${mod}R or ${mod}Shift+O)">Symbols ${shortcut(mod + "R")}</button>
         <button class="ed-global" title="Go to symbol in all open files (${mod}Shift+R or ${mod}T)">All symbols ${shortcut(mod + "Shift+R")}</button>
         <button class="ed-inspect" aria-pressed="false" title="Inspect scope (${inspectKey})">Scope ${shortcut(inspectKey)}</button>
+        <span class="ed-message" role="status"></span>
         <span class="ed-position"></span>
         <select aria-label="Language"></select>
       </footer>
@@ -81,6 +86,8 @@ export function mountEditor(container: HTMLElement) {
   const panel = find(".ed-panel");
   const inspector = find(".ed-scope-content");
   const inspectButton = find(".ed-inspect");
+  const formatButton = find<HTMLButtonElement>(".ed-format");
+  const message = find(".ed-message");
   const position = find(".ed-position");
   const language = find<HTMLSelectElement>("select");
   const picker = find<HTMLDialogElement>(".ed-picker");
@@ -104,6 +111,30 @@ export function mountEditor(container: HTMLElement) {
     }
     language.disabled = !file;
     language.value = file?.lang ?? "";
+  }
+
+  async function formatDocument() {
+    const file = active;
+    if (!file) return;
+    const filename = formatFilename(file.lang);
+    if (!filename || file.formatting) return;
+    const { view } = file.editor;
+    view.focus();
+    const request = file.formatting = formatSource(filename, view.state.doc.toString());
+    message.textContent = "Formatting…";
+    try {
+      const output = await request;
+      if (file.formatting !== request) return;
+      if (active === file) message.textContent = "";
+      const transaction = formatTransaction(view.state, output);
+      if (transaction) view.dispatch(transaction);
+    } catch (error) {
+      if (active === file && file.formatting === request) {
+        message.textContent = error instanceof Error ? error.message : String(error);
+      }
+    } finally {
+      if (file.formatting === request) file.formatting = undefined;
+    }
   }
 
   function updateCursor() {
@@ -151,6 +182,8 @@ export function mountEditor(container: HTMLElement) {
     active = file;
     empty.hidden = Boolean(file);
     updateLanguageMenu(file);
+    formatButton.disabled = !file || !formatFilename(file.lang);
+    message.textContent = file?.formatting ? "Formatting…" : "";
     for (const btn of container.querySelectorAll<HTMLButtonElement>(".ed-status button, .ed-files")) btn.disabled = !file;
     for (const [i, tab] of Array.from(tabs.children).entries()) {
       const selected = file === files[i];
@@ -184,7 +217,14 @@ export function mountEditor(container: HTMLElement) {
       highlighter: lang ? getHighlighter(lang) ?? null : null,
       theme: theme.scheme,
       symbolRules: engine.symbolRules,
-      extensions: [scrollPastEnd(), drawSelection(), editorScrollbars],
+      extensions: [
+        scrollPastEnd(), drawSelection(), editorScrollbars,
+        EditorView.updateListener.of(({ docChanged }) => {
+          if (!docChanged) return;
+          file.formatting = undefined;
+          if (active === file) message.textContent = "";
+        }),
+      ],
       onHighlighted({ symbols }) {
         data.symbols = symbols;
       },
@@ -193,7 +233,7 @@ export function mountEditor(container: HTMLElement) {
         if (active?.host === host) updateCursor();
       },
     });
-    const file = Object.assign(data, { editor });
+    const file: Tab = Object.assign(data, { editor });
     host.classList.toggle("is-light", Boolean(theme.isLight));
     editor.view.contentDOM.setAttribute("aria-label", name);
     files.push(file);
@@ -204,6 +244,7 @@ export function mountEditor(container: HTMLElement) {
   function closeFile(file: Tab) {
     const index = files.indexOf(file);
     files.splice(index, 1);
+    file.formatting = undefined;
     file.editor.destroy();
     file.host.remove();
     drawTabs();
@@ -211,6 +252,7 @@ export function mountEditor(container: HTMLElement) {
   }
 
   function changeLanguage(file: Tab, lang: string) {
+    file.formatting = undefined;
     file.lang = lang;
     file.editor.setHighlighter(lang ? getHighlighter(lang) ?? null : null);
     activate(file);
@@ -292,6 +334,7 @@ export function mountEditor(container: HTMLElement) {
   naming.oncancel = () => requestAnimationFrame(() => active?.editor.view.focus());
   language.onchange = () => active && changeLanguage(active, language.value);
   find(".ed-add").onclick = find(".ed-empty button").onclick = () => nameFile();
+  formatButton.onclick = formatDocument;
   inspectButton.onclick = find(".ed-panel button").onclick = toggleScope;
   for (const mode of ["local", "global", "files"] as const) {
     find(`.ed-${mode}`).onclick = () => active && searchPanel.open(mode, active);
@@ -312,6 +355,7 @@ export function mountEditor(container: HTMLElement) {
     if (command === "new") return nameFile();
     if (!active) return;
     if (search) return searchPanel.open(command, active);
+    if (command === "format") return formatDocument();
     if (command === "inspect") return toggleScope();
     if (command === "rename") return nameFile(active);
     if (command === "close") return closeFile(active);

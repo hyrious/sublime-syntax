@@ -31,12 +31,17 @@ function parseHashTab(): TabId {
 
 async function showEditor(): Promise<void> {
   if (!editor) {
-    viewEditor.textContent = "Loading editor…";
+    const loading = document.createElement("div");
+    loading.className = "view-loading";
+    loading.textContent = "Loading editor...";
+    viewEditor.replaceChildren(loading);
     try {
       const { mountEditor } = await import("./site/editor.ts");
       editor ??= mountEditor(viewEditor);
     } catch (err) {
-      viewEditor.textContent = String(err);
+      loading.classList.add("error");
+      loading.textContent = `Failed to load Editor: ${err instanceof Error ? err.message : String(err)}`;
+      viewEditor.replaceChildren(loading);
       return;
     }
   }

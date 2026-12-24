@@ -78,7 +78,8 @@
 }
 .ed-head .ed-add { color: var(--muted); }
 .ed-head .ui-icon, .ed-panel .ui-icon { width: 16px; height: 16px; }
-.ed-files { margin-left: auto; }
+.ed-format { margin-left: auto; }
+.ed-message { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .ed-body { position: relative; }
 .ed-stack { flex: 1; min-width: 0; isolation: isolate; }
 /* Mariana uses the same blue-gray selection when focus moves to the picker. */

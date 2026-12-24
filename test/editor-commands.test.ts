@@ -15,6 +15,19 @@ describe("editor commands", () => {
     expect(editorCommand({ ...modifiers, key: "r" }, mac)).toBeUndefined();
   });
 
+  it.each([true, false])("maps format and save to the same command (mac = %s)", (mac) => {
+    const primary = { ...modifiers, metaKey: mac, ctrlKey: !mac, key: "s" };
+    expect(editorCommand(primary, mac)).toBe("format");
+    expect(editorCommand({ ...primary, shiftKey: true }, mac)).toBeUndefined();
+    const format = { ...modifiers, shiftKey: true, altKey: true, key: mac ? "Ï" : "F", code: "KeyF" };
+    expect(editorCommand(format, mac)).toBe("format");
+    expect(editorCommand({ ...format, altKey: false }, mac)).toBeUndefined();
+  });
+
+  it("leaves Shift+Command+F to the macOS browser", () => {
+    expect(editorCommand({ ...modifiers, shiftKey: true, metaKey: true, key: "F", code: "KeyF" }, true)).toBeUndefined();
+  });
+
   it("recognizes the scope bindings even when Option changes the typed character", () => {
     const ctrlShiftP = { ...modifiers, ctrlKey: true, shiftKey: true, key: "P" };
     expect(editorCommand({ ...modifiers, metaKey: true, altKey: true, key: "π", code: "KeyP" }, true)).toBe("inspect");

@@ -1,13 +1,14 @@
 import { fuzzyMatchScore, type SymbolEntry } from "../src/core.ts";
 
 export type SearchMode = "files" | "local" | "global";
-type Command = SearchMode | "inspect" | "new" | "close" | "rename" | "previous" | "next";
+type Command = SearchMode | "format" | "inspect" | "new" | "close" | "rename" | "previous" | "next";
 
 type Key = Pick<KeyboardEvent, "key" | "code" | "ctrlKey" | "metaKey" | "altKey" | "shiftKey">;
 
 export function editorCommand(event: Key, mac: boolean): Command | undefined {
   const { ctrlKey: ctrl, metaKey: meta, shiftKey: shift, altKey: alt } = event;
   const key = event.key.toLowerCase();
+  if (shift && alt && !ctrl && !meta && (key === "f" || event.code === "KeyF")) return "format";
   if (key === "p" || event.code === "KeyP") {
     if (ctrl && !meta && shift && (mac || alt)) return "inspect";
     if (mac && meta && alt && !ctrl && !shift) return "inspect";
@@ -22,6 +23,7 @@ export function editorCommand(event: Key, mac: boolean): Command | undefined {
   if (key === "r") return shift ? "global" : "local";
   if (shift && key === "o") return "local";
   if (shift) return;
+  if (key === "s") return "format";
   if (key === "t") return "global";
   if (key === "p") return "files";
   if (key === "n") return "new";
