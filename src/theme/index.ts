@@ -24,6 +24,7 @@ export type ThemeMap = Readonly<Record<string, string | ThemeStyle>>;
 export type ThemeInput = ColorScheme | ThemeMap | CompiledTheme;
 
 export interface ThemeMatch {
+  // Most specific contributing selector. Indices cover all contributing rules.
   readonly selector: string;
   readonly style: ThemeStyle;
   readonly matchedIndices: readonly number[];
@@ -96,36 +97,64 @@ export function compileTheme(input: ThemeInput): CompiledTheme {
     },
   }));
 
-  const ruleCache = new Map<string, InternalRule | null>();
+  const properties = ["color", "background", "fontStyle", "className"] as const;
+  interface Resolved {
+    primary: InternalRule;
+    winners: InternalRule[];
+    style: ThemeStyle;
+  }
+  const ruleCache = new Map<string, Resolved | null>();
 
-  function findBestRule(scopeStack: readonly string[]): InternalRule | null {
-    if (scopeStack.length == 0) return null;
+  function resolveRules(scopeStack: readonly string[]): Resolved | null {
+    if (!scopeStack.length) return null;
     const cacheKey = scopeStack.join(" ");
     const cached = ruleCache.get(cacheKey);
     if (cached !== undefined) return cached;
 
+    // Score once per selector. Later declarations win ties independently per property.
+    const scores = [0, 0, 0, 0];
+    const winners: InternalRule[] = [];
     let bestScore = 0;
-    let bestRule: InternalRule | null = null;
-    for (let i = 0; i < compiledRules.length; i++) {
-      const rule = compiledRules[i];
+    let primary: InternalRule | undefined;
+    for (const rule of compiledRules) {
       const score = rule.selector.score(scopeStack);
-      // Ties are broken in favor of later rules so overrides naturally win.
-      if (score > 0 && score >= bestScore) {
-        bestScore = score;
-        bestRule = rule;
+      if (!score) continue;
+      for (let i = 0; i < properties.length; i++) {
+        if (rule.style[properties[i]] == null || score < scores[i]) continue;
+        scores[i] = score;
+        winners[i] = rule;
+        if (score >= bestScore) {
+          bestScore = score;
+          primary = rule;
+        }
       }
     }
-    if (ruleCache.size < 4096) ruleCache.set(cacheKey, bestRule);
-    return bestRule;
+    const result = primary ? {
+      primary,
+      winners,
+      style: {
+        color: winners[0]?.style.color,
+        background: winners[1]?.style.background,
+        fontStyle: winners[2]?.style.fontStyle,
+        className: winners[3]?.style.className,
+      },
+    } : null;
+    if (ruleCache.size < 4096) ruleCache.set(cacheKey, result);
+    return result;
   }
 
   function inspect(scopeStack: readonly string[]): ThemeMatch | null {
-    const rule = findBestRule(scopeStack);
-    if (!rule) return null;
+    const result = resolveRules(scopeStack);
+    if (!result) return null;
+    const indices = new Set<number>();
+    for (const rule of new Set(result.winners)) {
+      if (!rule) continue;
+      for (const index of rule.selector.matchedIndices(scopeStack)) indices.add(index);
+    }
     return {
-      selector: rule.text,
-      style: rule.style,
-      matchedIndices: rule.selector.matchedIndices(scopeStack),
+      selector: result.primary.text,
+      style: result.style,
+      matchedIndices: [...indices].sort((a, b) => a - b),
     };
   }
 
@@ -135,7 +164,7 @@ export function compileTheme(input: ThemeInput): CompiledTheme {
     foreground: isScheme ? (input as ColorScheme).foreground : undefined,
     isCompiledTheme: true,
     resolve(scopeStack: readonly string[]): ThemeStyle | null {
-      return findBestRule(scopeStack)?.style ?? null;
+      return resolveRules(scopeStack)?.style ?? null;
     },
     inspect,
   };

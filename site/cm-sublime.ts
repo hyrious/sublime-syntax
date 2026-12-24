@@ -35,6 +35,29 @@ const baseEditorTheme = EditorView.theme(
     ".cm-line": {
       padding: "0 14px",
     },
+    ".cm-line-bg": {
+      // background-origin only applies to images, so use a solid gradient to
+      // start after the left padding and keep background-color for the active line.
+      // Double the width to paint through the right padding without measuring it.
+      backgroundImage: "linear-gradient(var(--line-bg), var(--line-bg))",
+      backgroundOrigin: "content-box",
+      backgroundRepeat: "no-repeat",
+      backgroundSize: "200% 100%",
+    },
+    ".cm-eol-bg": {
+      position: "relative",
+      overflow: "clip",
+    },
+    ".cm-eol-bg::after": {
+      // Leave left at its static position immediately after the last character.
+      content: '""',
+      position: "absolute",
+      top: 0,
+      bottom: 0,
+      width: "100%",
+      backgroundColor: "var(--line-bg)",
+      pointerEvents: "none",
+    },
     ".cm-gutters": {
       backgroundColor: "transparent",
       color: "var(--muted, #7f8899)",

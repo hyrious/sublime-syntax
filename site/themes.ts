@@ -1,4 +1,4 @@
-import { extendTheme, mariana, type ColorScheme } from "../src/core.ts";
+import { mariana, type ColorScheme } from "../src/core.ts";
 
 export interface SiteThemeEntry {
   readonly id: string;
@@ -71,13 +71,8 @@ const oneLight: ColorScheme = {
   ],
 };
 
-// Demonstrate extendTheme(mariana, ...) as well
-const marianaSoft = extendTheme(mariana, {
-  comment: { color: "#8d99a6", fontStyle: "italic" },
-});
-
 export const SITE_THEMES: readonly SiteThemeEntry[] = [
-  { id: "mariana", label: "Mariana", scheme: marianaSoft },
+  { id: "mariana", label: "Mariana", scheme: mariana },
   { id: "monokai", label: "Monokai Pro", scheme: monokaiPro },
   { id: "github-dark", label: "GitHub Dark", scheme: githubDark },
   { id: "one-light", label: "One Light", isLight: true, scheme: oneLight },

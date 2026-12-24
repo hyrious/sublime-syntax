@@ -73,3 +73,47 @@ describe("CodeMirror highlighting", () => {
     expect(onHighlighted.mock.lastCall![0].symbols).toEqual([]);
   });
 });
+
+it("paints the Markdown fence body once per line, including blank heredoc lines", () => {
+  const { view, plugin, dispatch } = editor();
+  const insert = ["```ruby", "query = <<~SQL", "", "  SELECT name FROM #{table}", "SQL", "```", "`inline`"].join("\n");
+  dispatch({
+    changes: { from: 0, to: view.state.doc.length, insert },
+    effects: setHighlighter.of(getHighlighter("md")!),
+  });
+  const blocks: number[] = [];
+  const inline: number[] = [];
+  plugin.decorations.between(0, insert.length, (from, to, decoration) => {
+    const { spec } = decoration;
+    if (spec.class === "cm-line-bg") {
+      expect(from).toBe(to);
+      expect(spec.attributes.style).toBe("--line-bg:#59667361");
+      blocks.push(view.state.doc.lineAt(from).number);
+    } else if (spec.attributes.style.includes("background:")) {
+      inline.push(view.state.doc.lineAt(from).number);
+    }
+  });
+  expect(blocks).toEqual([2, 3, 4, 5]);
+  expect(new Set(inline)).toEqual(new Set([7]));
+});
+
+it("extends a comment background only where it covers the newline", () => {
+  const { view, plugin, dispatch } = editor();
+  const insert = "let x; /* start\ninside\nend */\n";
+  dispatch({
+    changes: { from: 0, to: view.state.doc.length, insert },
+    effects: setTheme.of(compileTheme({ comment: { background: "#abc" } })),
+  });
+  const lines: [number, string][] = [];
+  const marks: string[] = [];
+  plugin.decorations.between(0, insert.length, (from, to, { spec }) => {
+    if (from === to) {
+      expect(spec.attributes.style).toBe("--line-bg:#abc");
+      lines.push([view.state.doc.lineAt(from).number, spec.class]);
+    } else {
+      marks.push(insert.slice(from, to));
+    }
+  });
+  expect(lines).toEqual([[1, "cm-eol-bg"], [2, "cm-line-bg"]]);
+  expect(marks).toEqual(["/*", " start", "end ", "*/"]);
+});

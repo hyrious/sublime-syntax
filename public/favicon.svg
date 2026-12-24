@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <style>
+    @media (prefers-color-scheme: light) {
+      .brackets { fill: #333 }
+      .teal { fill: #227a7a }
+      .orange { fill: #bb6107 }
+    }
+  </style>
+  <g transform="matrix(1 0 -.14 1 4.48 0)">
+    <path class="brackets" fill="#d8dee9" d="M8 44V8H25V15H15V44Z M56 20V56H39V49H49V20Z"/>
+    <path class="teal" fill="#5fb4b4" d="M22 21H29V43H22Z"/>
+    <path class="orange" fill="#f9ae58" d="M35 21H42V43H35Z"/>
+  </g>
+</svg>

@@ -27,3 +27,4 @@ export {
   parseTmPreferences,
 } from "../indexer/preferences.ts";
 export { selectLanguages } from "./subset.ts";
+export { compileColorScheme } from "./color-scheme.ts";

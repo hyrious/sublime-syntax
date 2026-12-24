@@ -209,7 +209,7 @@ describe("Multi-language AOT Engine Compiler", () => {
 
       const symbols = mod.extractSymbols("app.go", "func ServeHTTP() {}\n");
       expect(symbols.map((s) => s.name)).toEqual(["ServeHTTP"]);
-      expect(mod.codeToHtml("func ServeHTTP() {}", { lang: "go" })).toContain("color:#6699cc");
+      expect(mod.codeToHtml("func ServeHTTP() {}", { lang: "go" })).toContain("color:#5fb4b4");
 
       const tokens = mod.tokenizeDocument("script.sh", "#!/bin/zsh\necho hi\n");
       const line1Scopes = tokens[1].flatMap((t) => t.scopes.map((id) => mod.engine.scopes[id]));

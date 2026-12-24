@@ -34,8 +34,8 @@ describe("High-level Shiki-like & Indexer APIs (prebuilt core engine)", () => {
     expect(html).toContain('<pre class="sublime-syntax" style="background-color:#303841;color:#d8dee9"><code>');
     // `function` keyword in Mariana purple
     expect(html).toContain('color:#c695c6');
-    // `greet` function name in Mariana blue
-    expect(html).toContain('color:#6699cc');
+    // `greet` function name in Mariana teal
+    expect(html).toContain('color:#5fb4b4">greet</span>');
     // `"Hello "` string in Mariana green
     expect(html).toContain('color:#99c794');
     expect(html).toContain("greet");

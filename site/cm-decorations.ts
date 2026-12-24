@@ -25,10 +25,10 @@ export interface EditorInspectInfo {
   readonly themeBackground: string | null;
 }
 
-function styleToCss(style: ThemeStyle): string {
+function styleToCss(style: ThemeStyle, fullLine: boolean): string {
   const parts: string[] = [];
   if (style.color) parts.push(`color:${style.color}`);
-  if (style.background) parts.push(`background:${style.background}`);
+  if (style.background && !fullLine) parts.push(`background:${style.background}`);
   if (style.fontStyle) {
     if (style.fontStyle.includes("italic")) parts.push("font-style:italic");
     if (style.fontStyle.includes("bold")) parts.push("font-weight:600");
@@ -50,8 +50,20 @@ export function visibleDecorations(
 ): DecorationSet {
   const { doc } = view.state;
   const builder = new RangeSetBuilder<Decoration>();
-  const marks = new Map<string, Decoration | null>();
   const names = result.highlighter.ir.scopes;
+  const styles = new Map<string, ThemeStyle | null>();
+  const marks = new Map<string, Decoration | null>();
+
+  function resolve(scopes: readonly number[]) {
+    const key = scopes.join(",");
+    let style = styles.get(key);
+    if (style === undefined) {
+      style = theme.resolve(scopes.map((id) => names[id]));
+      styles.set(key, style);
+    }
+    return style;
+  }
+
   let lastLine = 0;
   for (const { from, to } of view.visibleRanges) {
     // Visible ranges are ordered but can share a line across a fold.
@@ -59,15 +71,26 @@ export function visibleDecorations(
     lastLine = doc.lineAt(to).number;
     for (let n = first; n <= lastLine; n++) {
       const line = doc.line(n);
-      if (!line.length) continue;
-      for (const span of lineTokens(result, line)) {
+      const spans = lineTokens(result, line);
+      // The newline's background extends to the right edge. Only paint the
+      // entire line when every token shares it, including on empty lines.
+      const newline = spans.at(-1);
+      const background = newline && resolve(newline.scopes)?.background;
+      const fullLine = !!background && spans.every((span) => resolve(span.scopes)?.background === background);
+      if (background) {
+        builder.add(line.from, line.from, Decoration.line({
+          class: fullLine ? "cm-line-bg" : "cm-eol-bg",
+          attributes: { style: `--line-bg:${background}` },
+        }));
+      }
+      for (const span of spans) {
         const end = Math.min(span.end, line.length);
         if (span.start >= end) continue;
-        const key = span.scopes.join(",");
+        const key = (fullLine ? "line:" : "") + span.scopes.join(",");
         let mark = marks.get(key);
         if (mark === undefined) {
-          const style = theme.resolve(span.scopes.map((id) => names[id]));
-          const css = style && styleToCss(style);
+          const style = resolve(span.scopes);
+          const css = style && styleToCss(style, fullLine);
           mark = css ? Decoration.mark({ attributes: { style: css } }) : null;
           marks.set(key, mark);
         }

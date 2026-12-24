@@ -3,19 +3,31 @@
   @hyrious/sublime-syntax
 </h1>
 
-JavaScript / TypeScript syntax highlighter, symbol indexer, and AOT compiler for [Sublime Text `.sublime-syntax` (v2)](https://www.sublimetext.com/docs/syntax.html) definitions (with partial v1 compatibility) — pure JS, zero WASM, zero runtime dependencies.
+Use [Sublime Text’s grammars](https://github.com/sublimehq/Packages) for syntax highlighting and symbol search in **pure JavaScript**.
 
-> [!IMPORTANT]
-> Code in this project does not reflect the real implementation in Sublime Text.\
-> **Not published**, use at your own risk.
+The priority is to bring the quality of Sublime Text’s highlighting to browsers and Node.js. Peak throughput is secondary. Consider this Ruby snippet.
+
+```ruby
+query = <<~SQL
+  SELECT name FROM #{table}
+SQL
+```
+
+The Ruby grammar recognizes the heredoc, the SQL grammar highlights `SELECT`, and `#{table}` switches back to Ruby. The same scopes that drive highlighting also power token inspection and symbol search.
+
+The compiler translates [`.sublime-syntax` definitions](https://www.sublimetext.com/docs/syntax.html) and their regular expressions ahead of time. The runtime uses JavaScript’s built-in `RegExp` and needs no WebAssembly, native bindings, or external dependencies.
+
+[Usage](#usage) | [Benchmark](#benchmark) | [Compatibility](#compatibility)
+
+This package is unpublished. Run `npm install` and `npm run build` in a checkout to try the examples locally. To explore the scopes in the browser, run `npm run dev` and open the **Editor** tab.
 
 ## Entrypoints
 
 | Subpath | Purpose | Runtime Deps |
 | --- | --- | --- |
-| `@hyrious/sublime-syntax` | **Batteries-included default** — 28 precompiled languages + Mariana theme + `codeToHtml` / `codeToAnsi` / `indexFiles` | Zero compiler deps |
-| `@hyrious/sublime-syntax/core` | **Slim zero-dependency core** — runtime engine, HTML/ANSI renderers, themes, selector, indexer (for custom AOT bundles) | **0 external deps** |
-| `@hyrious/sublime-syntax/compiler` | **AOT compiler** — YAML loader, Oniguruma transpiler, optimizer, ESM/JSON codegen | `yaml`, `oniguruma-to-es` |
+| `@hyrious/sublime-syntax` | 28 precompiled languages, the Mariana theme, rendering and indexing | None |
+| `@hyrious/sublime-syntax/core` | Runtime for custom bundles, including renderers, themes and indexing | None |
+| `@hyrious/sublime-syntax/compiler` | Compile syntax definitions to ESM or JSON | `yaml`, `oniguruma-to-es` |
 
 ## Usage
 
@@ -53,8 +65,6 @@ If the editor already knows the change range, use `editDocument` to skip the ful
 
 Treat snapshots as immutable. Parsing stops once the unchanged suffix has the same incoming parser state. Editing a multiline comment can invalidate the rest of the file. Copying line references still takes linear time.
 
-The engine commits branch decisions at line boundaries. A later `fail` recovers locally. Keyword patterns can use ASCII word boundaries. The compiler approximates expanded Unicode word classes with `ID_Continue`, and the JS family uses `ID_Start` and `ID_Continue` for identifiers. The default bundle highlights Markdown code fences and SQL inside Ruby heredocs, JS/TS tagged templates and Go raw strings annotated with `// language=sql`. Other language injections in those strings are omitted.
-
 ### Custom Color Scheme (`selector -> class / color`)
 
 Pass a simple `selector -> CSS class` or `selector -> #color` map, or extend `mariana`:
@@ -79,6 +89,10 @@ const myTheme = extendTheme(mariana, {
   comment: { color: "#6272a4", fontStyle: "italic" },
 });
 ```
+
+Rules compete independently for foreground, background, font style and CSS class. A TypeScript token inside a Markdown fence can keep the fence background while using its own text color.
+
+For build-time conversion, `compileColorScheme(source)` from `@hyrious/sublime-syntax/compiler` reads the subset of `.sublime-color-scheme` used for Mariana token styles. It handles JSONC, hex colors, HSL/HSLA, variables and alpha overrides. It skips UI settings and dynamic foreground adjustments. Run `node scripts/build-mariana.ts Mariana.sublime-color-scheme` to regenerate the built-in theme.
 
 ### Symbol Indexing (`indexFiles` / `createProjectIndex` / `extractSymbolsFromCode`)
 
@@ -122,7 +136,7 @@ node dist/cli.js bundle ts go json --dts -o ./my-engine.js
 # With the package installed, create a Web bundle without downloading grammars
 npx sublime-syntax bundle js ts jsx tsx html css json --dts -o ./web.js
 
-# Compile custom language directories into a standalone ESM engine + .d.ts
+# Compile custom language directories into an ESM module that imports the core runtime
 npx sublime-syntax compile path/to/Packages/Go path/to/Packages/JSON --strip-names --dts -o ./my-engine.mjs
 
 # Rebuild the bundled official core languages (cached under .cache/sublimehq-packages)
@@ -159,6 +173,74 @@ const compiled = compileEngine({
 const { code, dts } = emitEngineModule(compiled, { emitDts: true });
 ```
 
+## Benchmark
+
+How much work does a single edit trigger? These measurements use [the TypeScript runtime source](./src/runtime/engine.ts) at `3dfbaca` (49.3 KiB, 1,302 lines) with the default bundle. Both edits change line 616.
+
+| Operation | Lines parsed | Median |
+| --- | ---: | ---: |
+| Highlight the file with `highlightDocument` | Full file | 17.99 ms |
+| Render the file as HTML with Mariana | Full file | 26.17 ms |
+| Highlight and index the file in a new project | Full file | 20.62 ms |
+| Rename the class and update the index | 1 | 0.021 ms |
+| Replace the declaration with `/*` and update the index | 688 | 0.562 ms |
+
+Renaming the class leaves the next line’s parser state unchanged. An unclosed comment changes the meaning of every following line, so the parser runs to the end of the file. The reparse counts include the final empty line after the trailing newline.
+
+Measured on an Apple M3 running macOS with Node.js 26.15.1 (arm64). Each row reports the median of 101 calls after 20 warm-ups. Edit timings include highlighting and symbol updates, alternating the edit and its reversal. File I/O, module loading, and browser layout are outside the timings.
+
+<details>
+<summary>Reproduce the benchmark from the repository root</summary>
+
+```sh
+npm run build
+node --input-type=module <<'JS'
+import { readFileSync } from "node:fs";
+import { codeToHtml, createProjectIndex, highlightDocument } from "./dist/index.js";
+
+const file = "src/runtime/engine.ts";
+const source = readFileSync(file, "utf8");
+const lines = source.split("\n");
+const from = lines.findIndex(line => line.startsWith("export class RuntimeHighlighter "));
+
+function measure(label, run) {
+  const samples = [];
+  for (let i = 0; i < 121; i++) {
+    const start = performance.now();
+    run(i);
+    const ms = performance.now() - start;
+    if (i >= 20) samples.push(ms);
+  }
+  samples.sort((a, b) => a - b);
+  console.log(label, samples[50].toFixed(3), "ms");
+}
+
+measure("Highlight", () => highlightDocument("ts", source));
+measure("HTML", () => codeToHtml(source, { lang: "ts" }));
+measure("Index", () => createProjectIndex().add(file, source));
+
+for (const replacement of [lines[from].replace("RuntimeHighlighter", "ExampleHighlighter"), "/*"]) {
+  const project = createProjectIndex();
+  project.add(file, source);
+  measure(replacement, i => project.edit(file, {
+    from, to: from + 1, lines: [i % 2 ? lines[from] : replacement],
+  }));
+  const doc = project.document(file);
+  console.log(doc.to - doc.from, "lines reparsed");
+}
+JS
+```
+
+</details>
+
+## Compatibility
+
+This is an independent implementation of a subset of Sublime Text’s v2 syntax format. It also accepts some v1 grammars. Three differences matter when choosing or adapting a grammar.
+
+- **Backtracking.** The parser commits branch decisions at line boundaries. A later `fail` recovers locally.
+- **Unicode.** Some keyword patterns use ASCII word boundaries. The compiler approximates expanded Unicode word classes with `ID_Continue`. JavaScript and TypeScript identifiers use `ID_Start` and `ID_Continue`.
+- **Embedding.** The default bundle highlights Markdown fences, HTML scripts and styles, and SQL in Ruby heredocs, JS/TS tagged templates, and Go raw strings annotated with `// language=sql`. Other language injections in those strings are omitted.
+
 ## Examples
 
 Runnable scripts in [`examples/`](./examples):
@@ -183,7 +265,9 @@ node examples/index-files.ts
 
 ## License
 
-[Unlicense](./LICENSE.txt) (Public Domain) — no attribution or license bundling required for this project's own code (runtime, compiler, theme, indexer, etc.).
+[Unlicense](./LICENSE.txt) (Public Domain) — no attribution or license bundling required for this project's own code (runtime, compiler, indexer, etc.).
 
 > [!NOTE]
+> The built-in theme is compiled from Mariana by Sublime HQ Pty Ltd and Dmitri Voronianski.
+>
 > The precompiled bundle in `src/prebuilt/engine.js` is compiled from official [`sublimehq/Packages`](https://github.com/sublimehq/Packages) syntax definitions, which are licensed under the MIT License upstream.
