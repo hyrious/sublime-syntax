@@ -1,40 +1,39 @@
-<h1>
-  <img align="right" alt="100% AI-generated" src="https://img.shields.io/badge/100%25%20AI--generated-000000?style=flat-square">
-  <a href="./LICENSE.md"><img align="right" alt="License: Unlicense" src="https://img.shields.io/badge/license-Unlicense-blue?style=flat-square"></a>
-  @hyrious/sublime-syntax
-</h1>
+# @hyrious/sublime-syntax
 
-Use [Sublime Text’s grammars](https://github.com/sublimehq/Packages) for syntax highlighting and symbol search in **pure JavaScript**.
+[Usage](#usage) | [Benchmark](#benchmark) | [Compatibility](#compatibility)
+<img align="right" alt="100% AI-generated" src="https://img.shields.io/badge/100%25%20AI--generated-000000?style=flat-square">
 
-The priority is to bring the quality of Sublime Text’s highlighting to browsers and Node.js. Peak throughput is secondary. Consider this Ruby snippet.
+Highlight code and search symbols in browsers and Node.js with [Sublime Text grammars](https://github.com/sublimehq/Packages) compiled to **pure JavaScript**.
+
+## Why
+
+The existing solutions are `syntect` (written in rust) and `shiki` (only handles TextMate grammars).
+I want to make something small yet has the quality of Sublime Text for browser and Node.js.
+Consider this example:
 
 ```ruby
-query = <<~SQL
+query = <<~SQL, async: true
   SELECT name FROM #{table}
 SQL
 ```
 
-The Ruby grammar recognizes the heredoc, the SQL grammar highlights `SELECT`, and `#{table}` switches back to Ruby. The same scopes that drive highlighting also power token inspection and symbol search.
+## Installation
 
-The compiler translates [`.sublime-syntax` definitions](https://www.sublimetext.com/docs/syntax.html) and their regular expressions ahead of time. The runtime uses JavaScript’s built-in `RegExp` and needs no WebAssembly, native bindings, or external dependencies.
-
-[Usage](#usage) | [Benchmark](#benchmark) | [Compatibility](#compatibility)
-
-This package is unpublished. Run `npm install` and `npm run build` in a checkout to try the examples locally. To explore the scopes in the browser, run `npm run dev` and open the **Editor** tab.
+```sh
+npm add @hyrious/sublime-syntax
+```
 
 ## Entrypoints
 
 | Subpath | Purpose | Runtime Deps |
 | --- | --- | --- |
-| `@hyrious/sublime-syntax` | 28 precompiled languages, the Mariana theme, rendering and indexing | None |
-| `@hyrious/sublime-syntax/core` | Runtime for custom bundles, including renderers, themes and indexing | None |
-| `@hyrious/sublime-syntax/compiler` | Compile syntax definitions to ESM or JSON | `yaml`, `oniguruma-to-es` |
+| `.` | 28 precompiled languages, the Mariana theme, rendering and indexing | None |
+| `/core` | Runtime for custom bundles, including renderers, themes and indexing | None |
+| `/compiler` | Compile syntax definitions to ESM or JSON | `yaml`, `oniguruma-to-es` |
 
 ## Usage
 
-### Highlighting (`codeToHtml` / `codeToAnsi` / `codeToTokens`)
-
-Comes with 28 precompiled languages based on `sublimehq/Packages` (`typescript`, `tsx`, `javascript`, `jsx`, `go`, `python`, `ruby`, `bash`, `zsh`, `json`, `html`, `markdown`, `css`, `xml`, `toml`, `sql`, `c`, `c++`, etc.) and a built-in **Mariana** color scheme:
+### Highlighting
 
 ```ts
 import { codeToAnsi, codeToHtml, codeToTokens } from "@hyrious/sublime-syntax";
@@ -47,6 +46,13 @@ const html = codeToHtml(code, { lang: "ts" });
 const ansi = codeToAnsi(code, { lang: "ts" });
 const tokens = codeToTokens(code, { lang: "ts" });
 ```
+
+<details>
+<summary>28 built-in language IDs</summary>
+
+`bash`, `c`, `cassandra-query-language`, `cpp`, `css`, `css-go`, `dtd`, `go`, `html`, `html-go`, `javascript`, `javascript-go`, `json`, `json-go`, `jsx`, `markdown`, `mysql`, `postgresql`, `python`, `regular-expression`, `ruby`, `sql`, `t-sql`, `toml`, `tsx`, `typescript`, `xml`, `zsh`
+
+</details>
 
 ### Editing a document
 
@@ -66,9 +72,9 @@ If the editor already knows the change range, use `editDocument` to skip the ful
 
 Treat snapshots as immutable. Parsing stops once the unchanged suffix has the same incoming parser state. Editing a multiline comment can invalidate the rest of the file. Copying line references still takes linear time.
 
-### Custom Color Scheme (`selector -> class / color`)
+### Color schemes
 
-Pass a simple `selector -> CSS class` or `selector -> #color` map, or extend `mariana`:
+Map scope selectors to CSS classes or colors, or override individual rules in `mariana`.
 
 ```ts
 import { codeToHtml, extendTheme, mariana } from "@hyrious/sublime-syntax";
@@ -93,16 +99,15 @@ const myTheme = extendTheme(mariana, {
 
 Rules compete independently for foreground, background, font style and CSS class. A TypeScript token inside a Markdown fence can keep the fence background while using its own text color.
 
-For build-time conversion, `compileColorScheme(source)` from `@hyrious/sublime-syntax/compiler` reads the subset of `.sublime-color-scheme` used for Mariana token styles. It handles JSONC, hex colors, HSL/HSLA, variables and alpha overrides. It skips UI settings and dynamic foreground adjustments. Run `node scripts/build-mariana.ts Mariana.sublime-color-scheme` to regenerate the built-in theme.
+Use `compileColorScheme(source)` from `@hyrious/sublime-syntax/compiler` to read token styles from a `.sublime-color-scheme` file. It supports JSONC, hex colors, HSL/HSLA, variables and alpha overrides. It ignores UI settings and dynamic foreground adjustments.
 
-### Symbol Indexing (`indexFiles` / `createProjectIndex` / `extractSymbolsFromCode`)
+### Symbol search
 
-Zero-AST symbol extraction and fuzzy search powered by Sublime Text scopes and `.tmPreferences`:
+`indexFiles` detects each file’s language from its name or first line. Use `lookup` for exact matches and `search` for fuzzy matches.
 
 ```ts
 import { createProjectIndex, extractSymbolsFromCode, indexFiles } from "@hyrious/sublime-syntax";
 
-// One-liner multi-file index (auto-routes languages by filename / first line)
 const index = indexFiles({
   "src/app.ts": `export interface UserProfile { id: string }\nexport function fetchUser() {}`,
   "cmd/main.go": `package main\nfunc StartDaemon() {}`,
@@ -123,34 +128,25 @@ project.remove("src/util.ts");
 const symbols = extractSymbolsFromCode("func Build() {}", { lang: "go" });
 ```
 
-Use `add` with the full text or `edit` with a line range. Both share one parsing pass for highlighting and symbol extraction. `edit` requires a cached document and keeps its language, rules and line length limit. Use `add` to detect the language again. `document(file)` returns the cached result until removal. The index skips lines longer than 10,000 UTF-16 code units by default. Use `{ maxLineLength: Infinity }` for full highlighting. Bulk `addFiles` and `indexFiles` discard line caches by default. Use `addFiles(files, { incremental: true })` to keep them.
+- `add` detects the language from the filename and full text. `edit` updates a cached document and keeps its language, rules and line length limit.
+- `document(file)` returns the cached result until removal. For bulk imports, use `addFiles(files, { incremental: true })` to keep line caches.
+- The index skips lines longer than 10,000 UTF-16 code units by default. Pass `{ maxLineLength: Infinity }` to include them.
 
-### Custom AOT Bundles (`@hyrious/sublime-syntax/compiler` + `@hyrious/sublime-syntax/core`)
+### Custom bundles
 
-Use `bundle` to select languages from the installed package by ID, name or extension. HTML always includes JavaScript and CSS for script and style tags. Markdown fences use only the languages you select. For example, `bundle md ts` highlights TypeScript fences and treats other fences as plain code. Similarly, `bundle ruby sql` highlights SQL heredocs, while `bundle ruby` keeps ordinary heredoc highlighting and interpolation. Selecting `sql` also enables SQL injection in JS/TS and Go. Generated modules import `@hyrious/sublime-syntax/core` and support the same highlighting and incremental indexing calls as the default engine.
+Use `bundle` to select built-in languages by ID, name or extension. Use `compile` for your own [`.sublime-syntax` files](https://www.sublimetext.com/docs/syntax.html). Both generate ES modules that import `@hyrious/sublime-syntax/core`.
 
 ```bash
-# Build from the checked-out repository
-npm run build
-node dist/cli.js bundle ts go json --dts -o ./my-engine.js
+npx @hyrious/sublime-syntax bundle js ts jsx tsx html css json --dts -o ./web.js
 
-# With the package installed, create a Web bundle without downloading grammars
-npx sublime-syntax bundle js ts jsx tsx html css json --dts -o ./web.js
-
-# Compile custom language directories into an ESM module that imports the core runtime
-npx sublime-syntax compile path/to/Packages/Go path/to/Packages/JSON --strip-names --dts -o ./my-engine.mjs
-
-# Rebuild the bundled official core languages (cached under .cache/sublimehq-packages)
-npm run build:packages
-
-# Compare against upstream syntax tests. Intentional differences produce a nonzero exit code.
-npm run test:packages
+npx @hyrious/sublime-syntax compile path/to/Packages/Go path/to/Packages/JSON --strip-names --dts -o ./my-engine.mjs
 ```
 
 ```ts
-// Swap from the default 28-language bundle to your custom AOT bundle in one line:
 import { codeToHtml, createProjectIndex, editDocument } from "./web.js";
 ```
+
+HTML includes JavaScript and CSS automatically. For Markdown fences, include the languages you want to highlight, as in `bundle md ts`. Add `sql` for embedded SQL in Ruby, JavaScript, TypeScript and Go.
 
 Use `selectLanguages` in a build script to generate a module from precompiled data.
 
@@ -176,7 +172,7 @@ const { code, dts } = emitEngineModule(compiled, { emitDts: true });
 
 ## Benchmark
 
-How much work does a single edit trigger? These measurements use [the TypeScript runtime source](./src/runtime/engine.ts) at `3dfbaca` (49.3 KiB, 1,302 lines) with the default bundle. Both edits change line 616.
+The benchmark uses [the TypeScript runtime source](./src/runtime/engine.ts) at `3dfbaca` (49.3 KiB, 1,302 lines) with the default bundle. Both edits change line 616.
 
 | Operation | Lines parsed | Median |
 | --- | ---: | ---: |
@@ -188,16 +184,19 @@ How much work does a single edit trigger? These measurements use [the TypeScript
 
 Renaming the class leaves the next line’s parser state unchanged. An unclosed comment changes the meaning of every following line, so the parser runs to the end of the file. The reparse counts include the final empty line after the trailing newline.
 
-Measured on an Apple M3 running macOS with Node.js 26.15.1 (arm64). Each row reports the median of 101 calls after 20 warm-ups. Edit timings include highlighting and symbol updates, alternating the edit and its reversal. File I/O, module loading, and browser layout are outside the timings.
-
 <details>
-<summary>Reproduce the benchmark from the repository root</summary>
+<summary>Benchmark setup and reproduction</summary>
+
+Apple M3, macOS, Node.js 26.15.1 (arm64). Each median covers 101 calls after 20 warm-ups. Edits alternate between applying and reverting the change and include highlighting and symbol updates.
+
+Run from the repository root.
 
 ```sh
+npm install
 npm run build
 node --input-type=module <<'JS'
 import { readFileSync } from "node:fs";
-import { codeToHtml, createProjectIndex, highlightDocument } from "./dist/index.js";
+import { codeToHtml, createProjectIndex, highlightDocument } from "@hyrious/sublime-syntax";
 
 const file = "src/runtime/engine.ts";
 const source = readFileSync(file, "utf8");
@@ -236,7 +235,7 @@ JS
 
 ## Compatibility
 
-This is an independent implementation of a subset of Sublime Text’s v2 syntax format. It also accepts some v1 grammars. Three differences matter when choosing or adapting a grammar.
+The compiler supports a subset of Sublime Text’s v2 syntax format and some v1 grammars.
 
 - **Backtracking.** The parser commits branch decisions at line boundaries. A later `fail` recovers locally.
 - **Unicode.** Some keyword patterns use ASCII word boundaries. The compiler approximates expanded Unicode word classes with `ID_Continue`. JavaScript and TypeScript identifiers use `ID_Start` and `ID_Continue`.
@@ -244,18 +243,16 @@ This is an independent implementation of a subset of Sublime Text’s v2 syntax 
 
 ## Examples
 
-Runnable scripts in [`examples/`](./examples):
+Run the [examples](./examples) from the repository root.
 
 ```bash
+npm install
 node examples/code-to-ansi.ts
 node examples/code-to-html.ts
 node examples/index-files.ts
 ```
 
-## Docs
-
-- [POC 路线图与能力追踪](./docs/poc-roadmap.md)
-- [`.sublime-syntax` 高亮引擎心智模型](./docs/sublime-syntax-mental-model.md)
+To explore scopes in the browser, run `npm run dev` and open the **Editor** tab.
 
 ## Credits
 
