@@ -1,5 +1,5 @@
-import type { Highlighter } from "../runtime/engine.ts";
-import type { ScopeSelector } from "../selector/index.ts";
+import { applySingleScopeEvent, editDocument, type DocumentHighlightResult, type Highlighter, type LineEdit } from "../runtime/engine.ts";
+import { isSelectorCandidate, type ScopeSelector } from "../selector/eval.ts";
 import { fuzzyMatchScore } from "./fuzzy.ts";
 
 export interface SymbolTransformation {
@@ -29,6 +29,8 @@ export interface SymbolEntry {
 export interface IndexFileOptions {
   // Skip lines longer than this threshold (default: 10000).
   readonly maxLineLength?: number;
+  // Keep line results for later edits. Bulk indexing disables this by default.
+  readonly incremental?: boolean;
 }
 
 export interface SymbolIndexStats {
@@ -45,6 +47,8 @@ export interface SymbolIndex {
     rules: readonly SymbolRule[],
     options?: IndexFileOptions,
   ): SymbolEntry[];
+  editFile(file: string, edit: LineEdit): SymbolEntry[];
+  document(file: string): DocumentHighlightResult | undefined;
   removeFile(file: string): void;
   lookup(symbol: string): readonly SymbolEntry[];
   // Record a user selection to boost recently chosen symbols in subsequent searches.
@@ -81,13 +85,24 @@ function applyTransformations(
   return text.trim();
 }
 
+function candidateMask(scope: string, rules: readonly SymbolRule[]): number {
+  let mask = 0;
+  for (let i = 0; i < rules.length; i++) {
+    const ast = rules[i].selector.ast;
+    if (!ast || isSelectorCandidate(ast, scope)) mask |= 1 << i;
+  }
+  return mask;
+}
+
 function matchBestRule(
   scopeNames: readonly string[],
   rules: readonly SymbolRule[],
+  candidates: number,
 ): number {
   let bestIdx = -1;
   let bestScore = 0;
   for (let i = 0; i < rules.length; i++) {
+    if (!(candidates & (1 << i))) continue;
     const s = rules[i].selector.score(scopeNames);
     if (s > bestScore) {
       bestScore = s;
@@ -97,7 +112,13 @@ function matchBestRule(
   return bestIdx;
 }
 
-// Streamingly extract symbols from a file using the highlighter's ScopeEvent stream.
+interface IndexedFile {
+  readonly maxLineLength: number;
+  readonly entries: SymbolEntry[];
+  readonly document: DocumentHighlightResult | undefined;
+  readonly rules: readonly SymbolRule[];
+}
+
 export function extractSymbols(
   file: string,
   content: string,
@@ -106,45 +127,64 @@ export function extractSymbols(
   options: IndexFileOptions = {},
 ): SymbolEntry[] {
   if (rules.length == 0 || content.length == 0) return [];
+  return scanFile(file, content, highlighter, rules, options).entries;
+}
 
+function scanFile(
+  file: string,
+  content: string,
+  highlighter: Highlighter,
+  rules: readonly SymbolRule[],
+  options: IndexFileOptions,
+  previous?: IndexedFile,
+): IndexedFile {
   const maxLineLength = options.maxLineLength ?? DEFAULT_MAX_LINE_LENGTH;
-  const scopeTable = highlighter.ir.scopes;
-  const entries: SymbolEntry[] = [];
-
-  const rawLines = content.split("\n");
-  const linesWithNl: string[] = [];
-  for (let i = 0; i < rawLines.length; i++) {
-    const raw = rawLines[i];
-    if (raw.length > maxLineLength) {
-      linesWithNl.push("\n");
-    } else {
-      linesWithNl.push(i < rawLines.length - 1 ? raw + "\n" : raw);
-    }
+  const lines = content.split("\n");
+  for (let i = 0; i < lines.length; i++) {
+    if (lines[i].length > maxLineLength) lines[i] = "";
+    if (i < lines.length - 1) lines[i] += "\n";
   }
+  const old = previous?.rules === rules && previous.document?.highlighter === highlighter
+    ? previous.document : undefined;
+  const document = highlighter.highlightDocument(lines, old);
+  const entries = collectSymbols(file, document, rules, old ? previous : undefined);
+  return { entries, document: options.incremental === false ? undefined : document, rules, maxLineLength };
+}
 
-  const { lineResults } = highlighter.highlightDocument(linesWithNl);
-  const scopeNames: string[] = [];
-  const clearNameStack: string[][] = [];
+// Document ranges are zero-based. Symbol lines are one-based.
+function firstSymbol(entries: SymbolEntry[], line: number): number {
+  let lo = 0;
+  let hi = entries.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (entries[mid].line <= line) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo;
+}
 
-  for (let lineIdx = 0; lineIdx < lineResults.length; lineIdx++) {
-    const rawLine = rawLines[lineIdx];
-    if (rawLine.length > maxLineLength) continue;
+function collectSymbols(
+  file: string,
+  document: DocumentHighlightResult,
+  rules: readonly SymbolRule[],
+  previous?: IndexedFile,
+): SymbolEntry[] {
+  if (!rules.length) return [];
+  const { from, to, lineResults, lines, highlighter } = document;
+  const old = previous?.document;
+  const delta = lines.length - (old?.lines.length ?? 0);
+  const entries: SymbolEntry[] = [];
+  const prior = previous?.entries ?? [];
 
+  const scopeTable = highlighter.ir.scopes;
+  const masks: number[] = [];
+  const scopes = lineResults[from]?.startScopes.slice() ?? [];
+  const clearStack = lineResults[from]?.startClearStack.slice() ?? [];
+  for (let lineIdx = from; lineIdx < to; lineIdx++) {
+    const line = lines[lineIdx];
+    const rawLine = line.endsWith("\n") ? line.slice(0, -1) : line;
     const lr = lineResults[lineIdx];
     const events = lr.events;
-
-    // Sync reusable scopeNames array from startScopes only on line 0 or after a rewind.
-    if (lineIdx == 0) {
-      scopeNames.length = 0;
-      for (let i = 0; i < lr.startScopes.length; i++) {
-        scopeNames.push(scopeTable[lr.startScopes[i]]);
-      }
-      clearNameStack.length = 0;
-      for (let i = 0; i < lr.startClearStack.length; i++) {
-        clearNameStack.push(lr.startClearStack[i].map((id) => scopeTable[id]));
-      }
-    }
-
     let pos = 0;
     let activeRuleIdx = -1;
     let activeStart = 0;
@@ -175,7 +215,12 @@ export function extractSymbols(
 
     const processSegment = (segStart: number, segEnd: number) => {
       if (segEnd <= segStart) return;
-      const ruleIdx = matchBestRule(scopeNames, rules);
+      // Rules sharing a bit when there are more than 32 only cause extra checks.
+      let candidates = scopes.length ? 0 : -1;
+      for (const id of scopes) {
+        candidates |= masks[id] ??= candidateMask(scopeTable[id], rules);
+      }
+      const ruleIdx = candidates ? matchBestRule(scopes.map((id) => scopeTable[id]), rules, candidates) : -1;
       if (ruleIdx == -1) {
         flush();
         return;
@@ -187,7 +232,7 @@ export function extractSymbols(
         activeRuleIdx = ruleIdx;
         activeStart = segStart;
         activeEnd = segEnd;
-        activeScope = scopeNames.length > 0 ? scopeNames[scopeNames.length - 1] : "";
+        activeScope = scopes.length ? scopeTable[scopes[scopes.length - 1]] : "";
       }
     };
 
@@ -198,36 +243,7 @@ export function extractSymbols(
         pos = ev.offset;
       }
 
-      switch (ev.op) {
-        case "push":
-          for (let j = 0; j < ev.scopes.length; j++) {
-            scopeNames.push(scopeTable[ev.scopes[j]]);
-          }
-          break;
-        case "pop":
-          if (ev.count > 0) {
-            scopeNames.splice(Math.max(0, scopeNames.length - ev.count), ev.count);
-          }
-          break;
-        case "clear":
-          if (ev.count == "all") {
-            clearNameStack.push(scopeNames.slice());
-            scopeNames.length = 0;
-          } else {
-            const n = Math.min(ev.count, scopeNames.length);
-            clearNameStack.push(scopeNames.splice(scopeNames.length - n, n));
-          }
-          break;
-        case "restore": {
-          const restored = clearNameStack.pop();
-          if (restored != null) {
-            for (let j = 0; j < restored.length; j++) {
-              scopeNames.push(restored[j]);
-            }
-          }
-          break;
-        }
-      }
+      applySingleScopeEvent(ev, scopes, clearStack);
     }
 
     if (pos < rawLine.length) {
@@ -236,38 +252,35 @@ export function extractSymbols(
     flush();
   }
 
-  return entries;
+  if (!prior.length) return entries;
+  const start = firstSymbol(prior, from);
+  const end = firstSymbol(prior, to - delta);
+  if (!delta && end - start == entries.length) {
+    const result = prior.slice();
+    for (let i = 0; i < entries.length; i++) result[start + i] = entries[i];
+    return result;
+  }
+  const result = prior.slice(0, start).concat(entries);
+  for (let i = end; i < prior.length; i++) {
+    const entry = prior[i];
+    result.push(delta ? { ...entry, line: entry.line + delta } : entry);
+  }
+  return result;
 }
 
 export class MemorySymbolIndex implements SymbolIndex {
-  private readonly fileMap = new Map<string, SymbolEntry[]>();
+  private readonly fileMap = new Map<string, IndexedFile>();
   private readonly exactMap = new Map<string, SymbolBucket>();
   private readonly recencyMap = new Map<string, number>();
   private recencyClock = 0;
   private totalSymbols = 0;
 
+  document(file: string): DocumentHighlightResult | undefined {
+    return this.fileMap.get(file)?.document;
+  }
+
   removeFile(file: string): void {
-    const existing = this.fileMap.get(file);
-    if (existing == null) return;
-
-    this.fileMap.delete(file);
-    this.totalSymbols -= existing.length;
-
-    const touchedNames = new Set<string>();
-    for (let i = 0; i < existing.length; i++) {
-      touchedNames.add(existing[i].name);
-    }
-
-    for (const name of touchedNames) {
-      const bucket = this.exactMap.get(name);
-      if (bucket == null) continue;
-      const filtered = bucket.entries.filter((e) => e.file != file);
-      if (filtered.length == 0) {
-        this.exactMap.delete(name);
-      } else {
-        bucket.entries = filtered;
-      }
-    }
+    this.replace(file, undefined);
   }
 
   indexFile(
@@ -275,24 +288,61 @@ export class MemorySymbolIndex implements SymbolIndex {
     content: string,
     highlighter: Highlighter,
     rules: readonly SymbolRule[],
-    options?: IndexFileOptions,
+    options: IndexFileOptions = {},
   ): SymbolEntry[] {
-    this.removeFile(file);
-    const entries = extractSymbols(file, content, highlighter, rules, options);
-    this.fileMap.set(file, entries);
-    this.totalSymbols += entries.length;
+    const next = scanFile(file, content, highlighter, rules, options, this.fileMap.get(file));
+    this.replace(file, next);
+    return next.entries;
+  }
 
-    for (let i = 0; i < entries.length; i++) {
+  editFile(file: string, edit: LineEdit): SymbolEntry[] {
+    const previous = this.fileMap.get(file);
+    if (!previous?.document) throw new Error(`No cached document for ${file}`);
+    const { rules, maxLineLength } = previous;
+    const document = editDocument(previous.document, edit, maxLineLength);
+    const entries = collectSymbols(file, document, rules, previous);
+    this.replace(file, { entries, document, rules, maxLineLength });
+    return entries;
+  }
+
+  private replace(file: string, next: IndexedFile | undefined): void {
+    const previous = this.fileMap.get(file);
+    const old = previous?.entries ?? [];
+    const entries = next?.entries ?? [];
+    if (next) this.fileMap.set(file, next);
+    else this.fileMap.delete(file);
+    this.totalSymbols += entries.length - old.length;
+
+    const start = firstSymbol(old, next?.document?.from ?? 0);
+    const end = next?.document && previous?.document?.lines.length == next.document.lines.length
+      ? firstSymbol(old, next.document.to) : old.length;
+    const delta = entries.length - old.length;
+    if (start == end && !delta) return;
+
+    // The affected range spans whole lines, including any renumbered suffix.
+    if (start < end) {
+      const first = old[start].line;
+      const last = old[end - 1].line;
+      const touched = new Set<string>();
+      for (let i = start; i < end; i++) touched.add(old[i].name);
+      for (const name of touched) {
+        const bucket = this.exactMap.get(name)!;
+        bucket.entries = bucket.entries.filter((e) => e.file != file || e.line < first || e.line > last);
+        if (!bucket.entries.length) this.exactMap.delete(name);
+      }
+    }
+    for (let i = start; i < end + delta; i++) {
       const entry = entries[i];
       let bucket = this.exactMap.get(entry.name);
-      if (bucket == null) {
+      if (!bucket) {
         bucket = { upperName: entry.name.toUpperCase(), entries: [] };
         this.exactMap.set(entry.name, bucket);
       }
-      bucket.entries.push(entry);
+      const hits = bucket.entries;
+      const at = end < old.length ? hits.findIndex((e) => e.file == file && e.line > entry.line) : -1;
+      if (at < 0) hits.push(entry);
+      else hits.splice(at, 0, entry);
     }
-
-    return entries;
   }
 
   lookup(symbol: string): readonly SymbolEntry[] {

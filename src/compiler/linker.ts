@@ -172,6 +172,7 @@ function deriveLanguageName(raw: RawSyntax): string {
 function slugifyLanguageId(name: string): string {
   return name
     .toLowerCase()
+    .replace(/\+\+/g, "pp")
     .replace(/[^a-z0-9]+/g, "-")
     .replace(/^-|-$/g, "");
 }

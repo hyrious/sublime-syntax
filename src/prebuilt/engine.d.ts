@@ -17,12 +17,13 @@ import type {
   Token,
 } from "../core.ts";
 
+export { editDocument, type LineEdit } from "../core.ts";
 export declare const data: PackedEngineData;
 export declare const engine: SyntaxEngine;
 export declare const languages: readonly CompiledLanguage[];
 export declare function resolveLanguage(query: string | LanguageQuery): CompiledLanguage | undefined;
 export declare function getHighlighter(query: string | LanguageQuery): Highlighter | undefined;
-export declare function highlightDocument(lang: string | LanguageQuery, input: string | readonly string[]): DocumentHighlightResult;
+export declare function highlightDocument(lang: string | LanguageQuery, input: string | readonly string[], previous?: DocumentHighlightResult): DocumentHighlightResult;
 export declare function tokenizeDocument(lang: string | LanguageQuery, input: string | readonly string[]): Token[][];
 export declare function codeToHtml(code: string, options: CodeToHtmlOptions): string;
 export declare function codeToAnsi(code: string, options: HighlightOptions): string;

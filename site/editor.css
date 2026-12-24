@@ -1,0 +1,228 @@
+.ed-workspace {
+  height: calc(100dvh - var(--nav-h));
+  display: grid;
+  grid-template-rows: 35px minmax(0, 1fr) 22px;
+  font: 13px/1.4 system-ui, Ubuntu, "Droid Sans", sans-serif;
+  --code-font: "Droid Sans Mono", monospace;
+  --code-size: 14px;
+  --line-height: 19px;
+}
+.ed-workspace[data-platform="windows"] {
+  font-family: "Segoe WPC", "Segoe UI", sans-serif;
+  --code-font: Consolas, "Courier New", monospace;
+}
+.ed-workspace[data-platform="mac"] {
+  font-family: -apple-system, BlinkMacSystemFont, sans-serif;
+  --code-font: Menlo, Monaco, "Courier New", monospace;
+  --code-size: 12px;
+  --line-height: 18px;
+}
+
+.ed-workspace button {
+  font: inherit;
+  color: inherit;
+  border: 0;
+  background: transparent;
+  padding: 0 10px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.ed-workspace button:disabled { opacity: .45; cursor: default; }
+.ed-workspace button:hover:enabled { background: var(--surface-2); color: var(--text-strong); }
+.ed-workspace button:focus-visible { outline: 1px solid var(--accent); outline-offset: -2px; }
+.ed-workspace kbd {
+  display: inline-flex;
+  align-items: center;
+  gap: 1px;
+  color: #aab8c9;
+  font: 11px/1 var(--mono);
+  vertical-align: middle;
+}
+.ed-workspace button kbd { margin-left: 5px; }
+.ed-workspace kbd .ui-icon { width: 12px; height: 12px; }
+.ed-picker footer span { display: inline-flex; align-items: center; gap: 5px; }
+.ed-picker footer kbd { border: 1px solid var(--border); padding: 2px 4px; border-radius: 4px; }
+.ed-picker footer { border-top: 1px solid var(--border); margin-top: 4px; }
+
+.ed-head, .ed-tabs, .ed-tab, .ed-body, .ed-status, .ed-modes { display: flex; }
+.ed-head { border-bottom: 1px solid var(--border); }
+.ed-tabs { overflow-x: auto; scrollbar-width: none; }
+.ed-tab {
+  align-items: center;
+  padding: 0;
+  border-top: 2px solid transparent;
+  border-right: 1px solid var(--border-soft);
+  color: #abb7c4;
+}
+.ed-tab:has([aria-pressed=true]) {
+  color: var(--text-strong);
+  background: var(--surface-2);
+  border-top-color: var(--accent);
+}
+.ed-tab button:first-child {
+  max-width: 230px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  height: 100%;
+  padding: 0 5px 0 10px;
+}
+.ed-tab button:last-child { margin: 0 4px; }
+.ed-tab button:last-child, .ed-panel button {
+  border-radius: 4px;
+  padding: 0;
+  width: 20px;
+  display: grid;
+  place-items: center;
+  height: 20px;
+  color: #98a9bc;
+}
+.ed-head .ed-add { color: var(--muted); }
+.ed-head .ui-icon, .ed-panel .ui-icon { width: 16px; height: 16px; }
+.ed-files { margin-left: auto; }
+.ed-body { position: relative; }
+.ed-stack { flex: 1; min-width: 0; isolation: isolate; }
+/* Mariana uses the same blue-gray selection when focus moves to the picker. */
+.ed-stack[data-theme="mariana"] {
+  --editor-selection: hsla(210, 13%, 40%, 0.7);
+  --editor-caret: hsl(32, 93%, 66%);
+}
+.ed-stack .ed-buffer { height: 100%; }
+.ed-buffer .cm-editor { font-size: var(--code-size); }
+.ed-buffer .cm-editor .cm-scroller { font-family: var(--code-font); line-height: var(--line-height); }
+.ed-buffer .cm-editor .cm-content { padding: 0; }
+.ed-buffer .cm-editor .cm-gutters { font-size: inherit; border-right: 0; }
+/* Match Monaco's glyph lane, five digits and the gap for line decorations. */
+.ed-buffer .cm-editor .cm-lineNumbers .cm-gutterElement {
+  min-width: calc(var(--line-height) + 5ch);
+  padding: 0 0 0 var(--line-height);
+}
+.ed-buffer .cm-editor .cm-line { padding: 0 10px 0 26px; }
+.ed-empty { height: 100%; display: grid; place-items: center; }
+.ed-empty button { background: var(--surface); border-radius: 5px; padding: 9px 16px; }
+
+.ed-status {
+  box-shadow: inset 0 1px var(--border);
+  background: var(--surface);
+  padding: 0 2px;
+  font-size: 12px;
+  line-height: 22px;
+  font-variant-numeric: tabular-nums;
+  align-items: stretch;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.ed-status [aria-pressed=true], .ed-modes [aria-pressed=true] { color: #93dcdb; background: #274047; }
+.ed-status button, .ed-status select, .ed-position { margin: 0 3px; padding: 0 5px; }
+.ed-position { align-self: center; margin-left: auto; white-space: nowrap; }
+.ed-status select {
+  border: none;
+  color: var(--text);
+  background: var(--surface);
+  font: inherit;
+  cursor: pointer;
+  field-sizing: content;
+}
+
+.ed-panel button { position: absolute; top: 6px; right: 6px; }
+.ed-panel .sc-inspect-section:first-child strong { padding-right: 20px; }
+.ed-panel .sc-inspect-token code { white-space: pre-wrap; }
+
+.ed-workspace dialog {
+  width: min(600px, 62vw);
+  padding: 6px;
+  margin: var(--nav-h) auto 0;
+  background: var(--surface);
+  border: 1px solid #465568;
+  border-radius: 9px;
+  color: var(--text);
+  box-shadow: 0 18px 64px #0007;
+  font: inherit;
+}
+.ed-workspace dialog::backdrop { background: #0b101746; }
+.ed-workspace dialog input {
+  width: 100%;
+  margin: 6px 0 4px;
+  color: var(--text-strong);
+  background: var(--bg);
+  font: inherit;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 4px 6px;
+  outline: none;
+}
+.ed-workspace dialog input:focus { border-color: var(--accent); }
+.ed-workspace dialog footer { display: flex; gap: 12px; padding: 4px 6px 0; }
+.ed-modes { align-items: center; gap: 3px; }
+.ed-modes span { margin-left: auto; padding-right: 6px; color: var(--muted); }
+.ed-workspace dialog button { border-radius: 4px; padding: 3px 6px; }
+.ed-picker footer { color: var(--muted); font-size: 12px; }
+#ed-results { max-height: min(440px, 40dvh); overflow: auto; }
+#ed-results [role=option] {
+  display: grid;
+  grid-template-columns: 72px 1fr auto;
+  align-items: center;
+  gap: 8px;
+  height: 22px;
+  padding: 0 6px;
+  line-height: 22px;
+  cursor: pointer;
+  border-radius: 3px;
+}
+#ed-results [role=option] > * { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+#ed-results small { color: #9fcbfb; }
+#ed-results strong { font-weight: normal; }
+#ed-results span { font-size: 11px; color: #acbacb; max-width: min(175px, 31vw); }
+#ed-results [role=option]:hover { background: var(--surface-2); }
+#ed-results [aria-selected=true] { background: #334e60; color: white; }
+.ed-workspace .ed-name { width: min(390px, 94vw); padding: 10px; }
+.ed-name label { font-weight: 600; }
+.ed-name footer { justify-content: flex-end; }
+.ed-name button[type=submit] { background: var(--accent); color: var(--bg); font-weight: 600; }
+
+@media (max-width: 730px) {
+  .ed-workspace { grid-template-rows: 39px minmax(0, 1fr) 32px; }
+  .ed-workspace .ed-picker { width: 94vw; }
+  .ed-buffer .cm-editor .cm-lineNumbers .cm-gutterElement { min-width: 4ch; padding-left: 4px; }
+  .ed-buffer .cm-editor .cm-line { padding-left: 10px; }
+  .ed-status button, .ed-status select { margin: 0; }
+  .ed-workspace button kbd, .ed-workspace .ed-picker footer { display: none; }
+  .ed-panel.sc-inspector { max-height: 40%; }
+  .ed-status button, .ed-position { padding: 0 6px; }
+  .ed-status select { max-width: 90px; }
+  .ed-modes button { font-size: 12px; }
+  #ed-results [role=option] { grid-template-columns: 1fr auto; height: 32px; }
+  #ed-results small { display: none; }
+}
+
+.ed-panel, #ed-results { scrollbar-width: thin; scrollbar-color: #ffffff55 transparent; }
+
+.ed-scroll-x, .ed-scroll-y { display: none; }
+@media (any-pointer: fine) and (forced-colors: none) {
+  .ed-buffer .cm-scroller { scrollbar-width: none; }
+  .ed-buffer .cm-scroller::-webkit-scrollbar { display: none; }
+  .ed-scroll-x, .ed-scroll-y {
+    display: block;
+    position: absolute;
+    z-index: 5;
+    cursor: default;
+    touch-action: none;
+    user-select: none;
+  }
+  .ed-scroll-x { left: 2px; bottom: 0; height: 10px; }
+  .ed-scroll-y { right: 0; top: 2px; width: 10px; }
+  .ed-scroll-x > div, .ed-scroll-y > div {
+    position: absolute;
+    border-radius: 999px;
+    background: currentColor;
+    opacity: 0;
+    transition: opacity 180ms ease;
+  }
+  .ed-scroll-x > div { top: 2px; height: 6px; }
+  .ed-scroll-y > div { left: 2px; width: 6px; }
+  .ed-buffer:hover :is(.ed-scroll-x, .ed-scroll-y) > div { opacity: .45; }
+  .ed-buffer :is(.ed-scroll-x, .ed-scroll-y) > div:hover { opacity: .6; }
+  .ed-buffer .cm-editor .dragging > div { opacity: .75; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .ed-scroll-x > div, .ed-scroll-y > div { transition: none; }
+}

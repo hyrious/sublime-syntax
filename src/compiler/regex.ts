@@ -230,12 +230,17 @@ export class RegexPool {
         accuracy: this.accuracy,
         global: true,
         hasIndices: true,
+        // Keep Unicode boundaries for identifiers, use native boundaries for keyword lists.
+        rules: { asciiWordBoundaries: !/\\[wpP]|\[:(?:alpha|alnum|upper|lower|word):/.test(prepared) },
       });
 
       const compiled: CompiledRegex = {
         kind: details.options != null ? "emulated" : "native",
-        source: details.pattern,
-        flags: details.flags,
+        // Approximate Oniguruma's expanded word class with one Unicode property.
+        source: details.pattern.replaceAll(String.raw`[\p{L}\p{M}\p{N}\p{Pc}]`, String.raw`\p{ID_Continue}`),
+        // Group zero already has an offset and length. Keep indices for possible captures.
+        flags: /\((?!\?(?:[:=!]|<[=!]))/.test(details.pattern)
+          ? details.flags : details.flags.replace("d", ""),
         options: details.options,
         anchoredAtLineStart: isAnchoredAtLineStart(details.pattern),
       };

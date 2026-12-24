@@ -1,18 +1,20 @@
+import { symbolKindLabel } from "./editor-commands.ts";
+import { icon } from "./icons.ts";
 import { fuzzyMatchScore } from "../src/core.ts";
 import {
   codeToAnsi,
   codeToHtml,
-  extractSymbolsFromCode,
+  engine,
   getHighlighter,
   languages as builtInLanguages,
   type SymbolEntry,
 } from "../src/index.ts";
-import { createSublimeEditor, type EditorInspectInfo, type SublimeEditorHandle } from "./cm-sublime.ts";
+import { createSublimeEditor, type SublimeEditorHandle } from "./cm-sublime.ts";
+import { renderInspect } from "./scope-inspector.ts";
 import { SHOWCASE_SAMPLES, type ShowcaseSample } from "./samples.ts";
 import { getSiteTheme, SITE_THEMES } from "./themes.ts";
 
 export interface ShowcaseCallbacks {
-  readonly onNavigate: (tab: "showcase" | "playground" | "aot") => void;
   readonly onThemeChange?: (themeId: string) => void;
 }
 
@@ -103,10 +105,7 @@ export function mountShowcase(
   let showRawAnsi = false;
   let lastHighlightMs = 0;
 
-  let cachedSymbolsKey = "";
   let cachedSymbols: SymbolEntry[] = [];
-  let cachedSymbolsMs = 0;
-  let symbolsRefreshTimer: number | undefined;
 
   let gotoOpen = false;
   let gotoQuery = "";
@@ -118,33 +117,13 @@ export function mountShowcase(
 
   container.innerHTML = `
     <div class="showcase">
-      <section class="hero">
-        <div class="hero-copy">
-          <h1>Sublime Text syntax highlighting, in pure JavaScript.</h1>
-          <p class="hero-lead">
-            AOT compiler, runtime state machine, and zero-AST symbol indexer for
-            <code>.sublime-syntax</code> (v2) — no WASM, no native bindings, zero runtime dependencies.
-          </p>
-          <div class="hero-actions">
-            <button type="button" class="btn btn-primary" data-nav="playground">Open Playground</button>
-            <button type="button" class="btn" data-nav="aot">Custom AOT Build</button>
-          </div>
+      <header class="hero">
+        <div>
+          <h1>Syntax highlighting in JavaScript</h1>
+          <p class="hero-lead">${builtInLanguages.length} languages with grammars adapted from Sublime Text.</p>
         </div>
-        <dl class="hero-facts">
-          <div>
-            <dt>Runtime Deps</dt>
-            <dd>0</dd>
-          </div>
-          <div>
-            <dt>Built-in Languages</dt>
-            <dd>${builtInLanguages.length}</dd>
-          </div>
-          <div>
-            <dt>WASM Required</dt>
-            <dd>None</dd>
-          </div>
-        </dl>
-      </section>
+        <a class="btn btn-primary" href="#editor">Open Editor ${icon("arrow-right")}</a>
+      </header>
 
       <section class="demo-frame">
         <div class="demo-toolbar">
@@ -172,7 +151,7 @@ export function mountShowcase(
               id="sc-symbols-btn"
               aria-expanded="false"
               aria-controls="sc-goto-symbols"
-              title="Goto Symbol (⌘⇧O / Ctrl+Shift+O)"
+              title="Go to Symbol (Command+Shift+O / Ctrl+Shift+O)"
             >Symbols</button>
             <button type="button" class="btn-ghost" id="sc-reset" hidden>Reset</button>
             <button type="button" class="btn-ghost" id="sc-raw-ansi" hidden>Show Raw Escapes</button>
@@ -206,33 +185,6 @@ export function mountShowcase(
           </div>
           <div class="sc-output-host" id="sc-output-host" hidden></div>
         </div>
-      </section>
-
-      <section class="pillars">
-        <article class="pillar">
-          <h3>Full <code>.sublime-syntax</code> v2 Engine</h3>
-          <p>
-            Supports <code>push</code>, <code>set</code>, <code>embed</code>, <code>branch</code>/<code>fail</code>
-            backtracking, and cross-language embedding like CSS &amp; JS inside HTML or Go inside Markdown.
-          </p>
-          <button type="button" class="text-link" data-nav="playground">Edit grammars live in Playground →</button>
-        </article>
-        <article class="pillar">
-          <h3>Zero-AST Symbol Indexing</h3>
-          <p>
-            Extracts functions, classes, types, and headings directly from Sublime scopes and
-            <code>.tmPreferences</code>, complete with Goto-Symbol fuzzy matching.
-          </p>
-          <button type="button" class="text-link" id="sc-try-symbols">Try Goto Symbol →</button>
-        </article>
-        <article class="pillar">
-          <h3>Custom AOT Bundles</h3>
-          <p>
-            Compile only the languages you need into a compact ESM module, JSON payload, or zero-dependency
-            standalone file — directly in your browser or via CLI.
-          </p>
-          <button type="button" class="text-link" data-nav="aot">Open Custom AOT Builder →</button>
-        </article>
       </section>
     </div>
   `;
@@ -269,102 +221,8 @@ export function mountShowcase(
     const sample = getActiveSample();
     const code = getCurrentCode();
     const lines = code.split("\n").length;
-    statsEl.textContent = `${lines} lines · highlighted in ${lastHighlightMs.toFixed(2)} ms · editable`;
+    statsEl.textContent = `${lines} ${lines === 1 ? "line" : "lines"}, updated in ${lastHighlightMs.toFixed(2)} ms`;
     resetBtn.hidden = activeMode !== "html" || code === sample.code;
-  }
-
-  function renderInspect(info: EditorInspectInfo | null): void {
-    inspector.replaceChildren();
-    if (!info) {
-      inspector.textContent = "No token information";
-      return;
-    }
-
-    const addSection = (label: string, content: HTMLElement): void => {
-      const section = document.createElement("div");
-      section.className = "sc-inspect-section";
-      const title = document.createElement("strong");
-      title.textContent = label;
-      section.append(title, content);
-      inspector.appendChild(section);
-    };
-
-    // 1. Token (or ^$ / $ boundary marker)
-    const tokenEl = document.createElement("div");
-    tokenEl.className = "sc-inspect-token";
-    if (info.boundary) {
-      const badge = document.createElement("span");
-      badge.className = "sc-inspect-boundary";
-      badge.textContent = info.boundary;
-      tokenEl.appendChild(badge);
-    } else if (info.token) {
-      const code = document.createElement("code");
-      code.textContent = info.token.text;
-      tokenEl.appendChild(code);
-    }
-    addSection("Token", tokenEl);
-
-    // 2. Scopes (with scopes matched by the winning selector highlighted)
-    const matchedIndices = new Set(info.themeMatch?.matchedIndices ?? []);
-    const scopesEl = document.createElement("ul");
-    scopesEl.className = "sc-inspect-scopes";
-    if (info.scopes.length === 0) {
-      const li = document.createElement("li");
-      li.className = "sc-inspect-muted";
-      li.textContent = "(none)";
-      scopesEl.appendChild(li);
-    } else {
-      for (let i = 0; i < info.scopes.length; i++) {
-        const li = document.createElement("li");
-        li.textContent = info.scopes[i]!;
-        if (matchedIndices.has(i)) li.className = "is-matched";
-        scopesEl.appendChild(li);
-      }
-    }
-    addSection("Scopes", scopesEl);
-
-    // 3. Style summary with color swatches
-    const style = info.themeMatch?.style ?? null;
-    const styleEl = document.createElement("div");
-    styleEl.className = "sc-inspect-style";
-
-    const addColorChip = (color: string, label?: string): void => {
-      const chip = document.createElement("span");
-      chip.className = "sc-style-chip";
-      const swatch = document.createElement("span");
-      swatch.className = "sc-swatch";
-      swatch.style.backgroundColor = color;
-      const text = document.createElement("span");
-      text.textContent = label ? `${label} ${color}` : color;
-      chip.append(swatch, text);
-      styleEl.appendChild(chip);
-    };
-
-    const fg = style?.color ?? info.themeForeground;
-    if (fg) {
-      addColorChip(fg, style?.color ? undefined : "default");
-    }
-    if (style?.background) {
-      addColorChip(style.background, "bg");
-    }
-    if (style?.fontStyle) {
-      for (const flag of style.fontStyle.split(/\s+/).filter(Boolean)) {
-        const tag = document.createElement("span");
-        tag.className = "sc-style-chip";
-        tag.textContent = flag;
-        if (flag === "italic") tag.style.fontStyle = "italic";
-        if (flag === "bold") tag.style.fontWeight = "600";
-        if (flag === "underline") tag.style.textDecoration = "underline";
-        styleEl.appendChild(tag);
-      }
-    }
-    if (styleEl.childElementCount === 0) {
-      const fallback = document.createElement("span");
-      fallback.className = "sc-inspect-muted";
-      fallback.textContent = "(theme default)";
-      styleEl.appendChild(fallback);
-    }
-    addSection("Style", styleEl);
   }
 
   const initialSample = getActiveSample();
@@ -376,40 +234,22 @@ export function mountShowcase(
     highlighter: getHighlighter(initialSample.lang) ?? null,
     theme: initialTheme.scheme,
     highlightInspectedToken: true,
-    onInspect: renderInspect,
+    onInspect: (info) => renderInspect(inspector, info),
     onChange: (doc) => {
       const sample = getActiveSample();
       if (doc === sample.code) editedCodes.delete(sample.id);
       else editedCodes.set(sample.id, doc);
       if (activeMode === "html") updateEditorStats();
-      scheduleSymbolsRefresh();
     },
-    onHighlighted: ({ ms }) => {
+    symbolRules: engine.symbolRules,
+    onHighlighted: ({ ms, symbols }) => {
+      cachedSymbols = symbols;
+      symbolsBtn.textContent = `Symbols (${symbols.length})`;
+      if (gotoOpen) renderGotoList(false);
       lastHighlightMs = ms;
       if (activeMode === "html") updateEditorStats();
     },
   });
-
-  function refreshSymbols(force = false): void {
-    const sample = getActiveSample();
-    const code = getCurrentCode();
-    const key = `${sample.lang}\0${code}`;
-    if (!force && key === cachedSymbolsKey) return;
-    const t0 = performance.now();
-    cachedSymbols = extractSymbolsFromCode(code, { lang: sample.lang });
-    cachedSymbolsMs = performance.now() - t0;
-    cachedSymbolsKey = key;
-    symbolsBtn.textContent = `Symbols (${cachedSymbols.length})`;
-  }
-
-  function scheduleSymbolsRefresh(): void {
-    if (symbolsRefreshTimer !== undefined) window.clearTimeout(symbolsRefreshTimer);
-    symbolsRefreshTimer = window.setTimeout(() => {
-      symbolsRefreshTimer = undefined;
-      refreshSymbols();
-      if (gotoOpen) renderGotoList(false);
-    }, 150);
-  }
 
   function previewSymbol(sym: SymbolEntry): void {
     editor.jumpToPosition(sym.line - 1, sym.column, { focus: false });
@@ -458,7 +298,7 @@ export function mountShowcase(
       : cachedSymbols;
 
     gotoSelectedIndex = Math.min(gotoSelectedIndex, Math.max(0, gotoFiltered.length - 1));
-    gotoMeta.textContent = `${gotoFiltered.length}/${cachedSymbols.length} · ${cachedSymbolsMs.toFixed(2)} ms`;
+    gotoMeta.textContent = `${gotoFiltered.length}/${cachedSymbols.length} symbols`;
 
     gotoList.replaceChildren();
     if (gotoFiltered.length === 0) {
@@ -483,7 +323,7 @@ export function mountShowcase(
 
       const kind = document.createElement("span");
       kind.className = "sym-kind";
-      kind.textContent = sym.kind ?? "sym";
+      kind.textContent = symbolKindLabel(sym.kind);
 
       const name = document.createElement("span");
       name.className = "sym-name";
@@ -507,7 +347,6 @@ export function mountShowcase(
       activeMode = "html";
       render();
     }
-    refreshSymbols();
     if (!gotoOpen) {
       const sel = editor.view.state.selection.main;
       savedEditorState = {
@@ -548,7 +387,6 @@ export function mountShowcase(
       closeGotoPanel(false, false);
       activeSampleId = sample.id;
       syncEditorToSample();
-      refreshSymbols();
       render();
     });
     langsEl.appendChild(btn);
@@ -655,7 +493,6 @@ export function mountShowcase(
     const sample = getActiveSample();
     editedCodes.delete(sample.id);
     editor.setDoc(sample.code);
-    refreshSymbols();
     if (gotoOpen) renderGotoList(false);
     render();
   });
@@ -699,19 +536,6 @@ export function mountShowcase(
     }
   });
 
-  container.addEventListener("click", (e) => {
-    const navBtn = (e.target as HTMLElement).closest<HTMLElement>("[data-nav]");
-    if (navBtn) {
-      const target = navBtn.dataset.nav as "showcase" | "playground" | "aot";
-      callbacks.onNavigate(target);
-      return;
-    }
-    if ((e.target as HTMLElement).closest("#sc-try-symbols")) {
-      container.querySelector(".demo-frame")?.scrollIntoView({ behavior: "smooth", block: "start" });
-      openGotoPanel();
-    }
-  });
-
   function render(): void {
     const sample = getActiveSample();
     const themeEntry = getSiteTheme(activeThemeId);
@@ -727,7 +551,7 @@ export function mountShowcase(
     symbolsBtn.hidden = activeMode !== "html";
     rawAnsiBtn.hidden = activeMode !== "ansi";
     copyBtn.textContent = activeMode === "html" ? "Copy HTML" : "Copy";
-    filenameEl.textContent = `${sample.filename} · ${sample.lang}`;
+    filenameEl.textContent = `${sample.filename} (${sample.lang})`;
 
     if (activeMode === "html") {
       editorWrap.hidden = false;
@@ -749,7 +573,7 @@ export function mountShowcase(
       });
       const ms = performance.now() - t0;
 
-      statsEl.textContent = `24-bit Truecolor ANSI · ${ms.toFixed(2)} ms`;
+      statsEl.textContent = `24-bit ANSI in ${ms.toFixed(2)} ms`;
       outputHost.className = "sc-output-host mode-ansi";
 
       if (showRawAnsi) {
@@ -769,14 +593,13 @@ export function mountShowcase(
         lang: "typescript",
         theme: themeEntry.scheme,
       });
-      statsEl.textContent = "Minimal TypeScript usage";
+      statsEl.textContent = "TypeScript";
       outputHost.className = `sc-output-host mode-html${themeEntry.isLight ? " is-light" : ""}`;
       outputHost.innerHTML = html;
     }
   }
 
   applyTheme();
-  refreshSymbols();
   render();
 
   return {

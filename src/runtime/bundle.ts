@@ -27,10 +27,11 @@ import {
   RuntimeHighlighter,
   type DocumentHighlightResult,
   type Highlighter,
+  type LineEdit,
   type SharedRuntimeResources,
   type Token,
 } from "./engine.ts";
-import type { RuntimeRegexEntry } from "./regex.ts";
+import type { PackedRegex, RuntimeRegexEntry } from "./regex.ts";
 
 // Compact packed tuple types emitted by AOT ESM codegen.
 export type PackedCapture = readonly [number, readonly ScopeId[]];
@@ -57,7 +58,7 @@ export type PackedPattern =
 export type PackedContext = readonly [
   number, // syntaxId
   number, // flags (bit 0: metaIncludePrototype)
-  readonly PackedPattern[],
+  readonly number[], // pattern ids and runs (see packIds)
   (readonly ScopeId[] | 0)?, // metaScope
   (readonly ScopeId[] | 0)?, // metaContentScope
   (number | "all" | 0)?, // clearScopes
@@ -92,13 +93,15 @@ export type PackedSymbolRule = readonly [
 ];
 
 export interface PackedEngineData {
-  readonly v: 2;
+  readonly v: 3;
+  readonly m: readonly PackedPattern[];
   readonly s: readonly string[];
-  readonly r: readonly RuntimeRegexEntry[];
+  readonly r: readonly PackedRegex[];
   readonly p: readonly number[];
   readonly sr: readonly (readonly ScopeId[])[];
   readonly sv?: readonly number[];
   readonly c: readonly PackedContext[];
+  readonly optional?: Readonly<Record<number, string>>;
   readonly l: readonly PackedLanguage[];
   readonly srul?: readonly PackedSymbolRule[];
   readonly f?: 1;
@@ -117,7 +120,9 @@ export interface EngineExtractOptions extends IndexFileOptions {
 }
 
 export interface EngineSymbolIndex {
+  editFile(file: string, edit: LineEdit): SymbolEntry[];
   indexFile(file: string, content: string, options?: EngineExtractOptions): SymbolEntry[];
+  document(file: string): DocumentHighlightResult | undefined;
   removeFile(file: string): void;
   lookup(symbol: string): readonly SymbolEntry[];
   recordSelection(symbol: string): void;
@@ -134,6 +139,7 @@ export interface SyntaxEngine {
   highlightDocument(
     lang: string | LanguageQuery,
     input: string | readonly string[],
+    previous?: DocumentHighlightResult,
   ): DocumentHighlightResult;
   tokenizeDocument(lang: string | LanguageQuery, input: string | readonly string[]): Token[][];
   extractSymbols(file: string, content: string, options?: EngineExtractOptions): SymbolEntry[];
@@ -279,8 +285,10 @@ export interface ProjectIndexOptions {
 }
 
 export interface ProjectSymbolIndex {
+  edit(file: string, edit: LineEdit): SymbolEntry[];
   add(file: string, content: string, options?: EngineExtractOptions): SymbolEntry[];
   addFiles(files: Readonly<Record<string, string>>, options?: EngineExtractOptions): SymbolEntry[];
+  document(file: string): DocumentHighlightResult | undefined;
   remove(file: string): void;
   lookup(symbol: string): readonly SymbolEntry[];
   recordSelection(symbol: string): void;
@@ -320,11 +328,14 @@ export function createProjectIndexFor(
     },
     addFiles(files: Readonly<Record<string, string>>, opts?: EngineExtractOptions): SymbolEntry[] {
       const all: SymbolEntry[] = [];
+      const bulk = { incremental: false, ...mergeOpts(opts) };
       for (const [file, content] of Object.entries(files)) {
-        all.push(...inner.indexFile(file, content, mergeOpts(opts)));
+        all.push(...inner.indexFile(file, content, bulk));
       }
       return all;
     },
+    edit: (file, edit) => inner.editFile(file, edit),
+    document: (file) => inner.document(file),
     remove(file: string): void {
       inner.removeFile(file);
     },
@@ -363,7 +374,22 @@ export function createEngine(input: CompiledEngine | PackedEngineData): SyntaxEn
     syntaxRootScopes = input.sr;
     syntaxVersions = input.sv;
     flattened = input.f === 1;
+    const patterns = input.m.map(unpackPattern);
+    let next = 0;
     contexts = input.c.map((pc, id) => {
+      const ids = pc[2];
+      const list: CompiledPattern[] = [];
+      for (let i = 0; i < ids.length; i++) {
+        const code = ids[i];
+        if (code >= 0) {
+          list.push(patterns[code]);
+        } else {
+          const start = code & 1 ? next : ids[++i];
+          const end = start + Math.ceil(-code / 2);
+          for (let j = start; j < end; j++) list.push(patterns[j]);
+          next = Math.max(next, end);
+        }
+      }
       const ms = pc[3];
       const mcs = pc[4];
       const cs = pc[5];
@@ -375,7 +401,7 @@ export function createEngine(input: CompiledEngine | PackedEngineData): SyntaxEn
         metaContentScope: mcs == null || mcs === 0 ? [] : (mcs as ScopeId[]),
         metaIncludePrototype: (pc[1] & 1) === 1,
         clearScopes: cs == null || cs === 0 ? undefined : cs,
-        patterns: pc[2].map(unpackPattern),
+        patterns: list,
       };
     });
     languages = input.l.map((pl) => ({
@@ -420,7 +446,7 @@ export function createEngine(input: CompiledEngine | PackedEngineData): SyntaxEn
     if (!lang.hidden) {
       for (let j = 0; j < lang.fileExtensions.length; j++) {
         const ext = lang.fileExtensions[j].toLowerCase();
-        if (!byExt.has(ext)) {
+        if (!byExt.has(ext) || lang.id == ext) {
           byExt.set(ext, lang);
         }
       }
@@ -534,8 +560,9 @@ export function createEngine(input: CompiledEngine | PackedEngineData): SyntaxEn
   function highlightDocument(
     lang: string | LanguageQuery,
     input: string | readonly string[],
+    previous?: DocumentHighlightResult,
   ): DocumentHighlightResult {
-    return requireHighlighter(lang).highlightDocument(toLines(input));
+    return requireHighlighter(lang).highlightDocument(toLines(input), previous);
   }
 
   function tokenizeDocument(
@@ -567,12 +594,14 @@ export function createEngine(input: CompiledEngine | PackedEngineData): SyntaxEn
           options.lang ?? { filename: file, firstLine: extractFirstLine(content) };
         const hl = getHighlighter(query);
         const rules = options.rules ?? symbolRules;
-        if (hl == null || rules.length == 0) {
+        if (hl == null) {
           inner.removeFile(file);
           return [];
         }
         return inner.indexFile(file, content, hl, rules, options);
       },
+      editFile: (file, edit) => inner.editFile(file, edit),
+      document: (file) => inner.document(file),
       removeFile: (file) => inner.removeFile(file),
       lookup: (symbol) => inner.lookup(symbol),
       recordSelection: (symbol) => inner.recordSelection(symbol),

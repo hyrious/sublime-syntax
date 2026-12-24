@@ -7,6 +7,7 @@ import {
 } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import { gzipSync } from "node:zlib";
+import type { CompiledEngine } from "../src/ir.ts";
 import { compileEngine, emitEngineModule } from "../src/compiler/index.ts";
 import { ensurePackagesCache, PACKAGES_CACHE_DIR } from "./packages-cache.ts";
 
@@ -27,6 +28,7 @@ const CORE_PACKAGES = [
   "Ruby",
   "ShellScript",
   "SQL",
+  "Markdown",
   "C++",
   "Regular Expressions",
 ];
@@ -59,7 +61,30 @@ function collectPackageDir(
         const rel = relative(CACHE_DIR, full).replace(/\\/g, "/");
         const key = `Packages/${rel}`;
         if (includeSyntaxes && entry.name.endsWith(".sublime-syntax")) {
-          syntaxFiles[key] = readFileSync(full, "utf8");
+          if (/^Go\/(Markdown|YAML) \(Go\)\.sublime-syntax$/.test(rel)) continue;
+          if (rel.startsWith("Markdown/") && entry.name != "Markdown.sublime-syntax") continue;
+          let source = readFileSync(full, "utf8");
+          if (rel == "JavaScript/JavaScript (Plain).sublime-syntax") {
+            source = source
+              .replace(/^  identifier_start: .*$/m, String.raw`  identifier_start: '(?:[_$\p{ID_Start}]|{{identifier_escape}})'`)
+              .replace(/^  identifier_part: .*$/m, String.raw`  identifier_part: '(?:[$\p{ID_Continue}\x{200C}\x{200D}]|{{identifier_escape}})'`);
+          } else if (/^JavaScript\/(JavaScript|TypeScript|JSX|TSX)\.sublime-syntax$/.test(rel)) {
+            source = source.replace(/^    - include: literal-string-template-(css|html|js|json)\r?\n/gm, "");
+          } else if (rel == "Markdown/Markdown.sublime-syntax") {
+            // Keep escape sequences disjoint from plain text in repeated lookaheads.
+            // Detect tables by unescaped pipes, leaving inline markup to cell parsing.
+            source = source
+              .replaceAll(String.raw`[^\[\]`, String.raw`[^\\\[\]`)
+              .replaceAll("{{table_cell_token}}", String.raw`(?:\\.|[^\\|])`)
+              // The local capture of </ would shadow the opening tag backreference.
+              .replace(String.raw`(</)(\1)(>)`, "(</)((?i:pre|textarea))(>)")
+              .replace(/(scope:source\.shell\.(?:bash|zsh))\.embedded\.markdown/g, "$1");
+          } else if (rel == "Go/Go.sublime-syntax") {
+            source = source.replace(/^    - match: \(\?i\)(?!sql\\b).*\n      scope: .*\n      set: scope:source\.go\.embedded-backtick-string\..*\n/gm, "");
+          } else if (rel == "Ruby/Ruby.sublime-syntax") {
+            source = source.replace(/^    - include: heredoc-(css|js|html|shell)\r?\n/gm, "");
+          }
+          syntaxFiles[key] = source;
         } else if (entry.name.endsWith(".tmPreferences")) {
           prefFiles[key] = readFileSync(full, "utf8");
         }
@@ -67,6 +92,30 @@ function collectPackageDir(
     }
   };
   walk(pkgDir);
+}
+
+// Mark the contexts entered by optional injections before stripping debug names.
+// Filtering their entry rules lets the original host grammar handle the fallback.
+function optionalContexts(engine: CompiledEngine): Record<number, string> {
+  const languages = new Map(engine.languages.map((lang) => [lang.syntaxId, lang.id]));
+  const result: Record<number, string> = {};
+  for (const ctx of engine.contexts) {
+    const name = ctx.name?.split("#")[1] ?? "";
+    if (
+      name.startsWith("heredoc-sql-") ||
+      name == "literal-string-template-sql-body" ||
+      name == "match-comment-magic-language-injection-language-id"
+    ) {
+      result[ctx.id] = "sql";
+    } else if (name.startsWith("fenced-code-block-") && name.endsWith("-content")) {
+      for (const pattern of ctx.patterns) {
+        if (pattern.kind != "match" || pattern.action?.kind != "embed") continue;
+        const lang = languages.get(engine.contexts[pattern.action.target].syntaxId);
+        if (lang) result[ctx.id] = lang;
+      }
+    }
+  }
+  return result;
 }
 
 function main(): void {
@@ -101,7 +150,6 @@ function main(): void {
       ignoreMissingScopeRefs: true,
       optimize: {
         flattenIncludes: "smart",
-        stripNames: true,
       },
     });
   } catch (firstErr) {
@@ -131,7 +179,6 @@ function main(): void {
       ignoreMissingScopeRefs: true,
       optimize: {
         flattenIncludes: "smart",
-        stripNames: true,
       },
     });
   }
@@ -142,7 +189,10 @@ function main(): void {
     for (const s of skipped) console.warn(`  - ${s}`);
   }
 
-  const emitted = emitEngineModule(engine, {
+  const optional = optionalContexts(engine);
+  const contexts = engine.contexts.map((ctx) => ({ ...ctx, name: undefined }));
+  const emitted = emitEngineModule({ ...engine, contexts }, {
+    optionalContexts: optional,
     format: "esm",
     runtimeImport: "../core.ts",
     features: ["highlight", "index"],

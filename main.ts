@@ -1,19 +1,20 @@
 import { mountShowcase } from "./site/showcase.ts";
 
-type TabId = "showcase" | "playground" | "aot";
+type TabId = "editor" | "showcase" | "playground" | "aot";
 
 const navEl = document.getElementById("site-nav")!;
 const viewShowcase = document.getElementById("view-showcase")!;
+const viewEditor = document.getElementById("view-editor")!;
 const viewPlayground = document.getElementById("view-playground")!;
 const viewAot = document.getElementById("view-aot")!;
 
 let activeThemeId = "mariana";
+let editor: ReturnType<typeof import("./site/editor.ts").mountEditor> | undefined;
 let playgroundLoaded = false;
 let playgroundHandle: { setTheme(id: string): void; destroy(): void } | null = null;
 let aotLoaded = false;
 
 const showcaseHandle = mountShowcase(viewShowcase, {
-  onNavigate: (tab) => switchTab(tab, true),
   onThemeChange: (themeId) => {
     activeThemeId = themeId;
     playgroundHandle?.setTheme(themeId);
@@ -22,15 +23,30 @@ const showcaseHandle = mountShowcase(viewShowcase, {
 
 function parseHashTab(): TabId {
   const raw = window.location.hash.replace(/^#\/?/, "").trim().toLowerCase();
+  if (raw === "editor") return "editor";
   if (raw === "playground") return "playground";
   if (raw === "aot" || raw === "build") return "aot";
   return "showcase";
 }
 
+async function showEditor(): Promise<void> {
+  if (!editor) {
+    viewEditor.textContent = "Loading editor…";
+    try {
+      const { mountEditor } = await import("./site/editor.ts");
+      editor ??= mountEditor(viewEditor);
+    } catch (err) {
+      viewEditor.textContent = String(err);
+      return;
+    }
+  }
+  if (!viewEditor.hidden) editor.show(activeThemeId);
+}
+
 async function ensurePlayground(): Promise<void> {
   if (playgroundLoaded) return;
   playgroundLoaded = true;
-  viewPlayground.innerHTML = `<div class="view-loading">Loading CodeMirror &amp; Sublime Syntax compiler...</div>`;
+  viewPlayground.innerHTML = `<div class="view-loading">Loading grammar editor...</div>`;
   try {
     const mod = await import("./site/playground.ts");
     playgroundHandle = mod.mountPlayground(viewPlayground, activeThemeId, (themeId) => {
@@ -48,7 +64,7 @@ async function ensurePlayground(): Promise<void> {
 async function ensureAot(): Promise<void> {
   if (aotLoaded) return;
   aotLoaded = true;
-  viewAot.innerHTML = `<div class="view-loading">Loading official grammar packages &amp; AOT compiler...</div>`;
+  viewAot.innerHTML = `<div class="view-loading">Loading grammar sources and compiler...</div>`;
   try {
     const mod = await import("./site/aot-builder.ts");
     mod.mountAotBuilder(viewAot);
@@ -70,6 +86,8 @@ function switchTab(tab: TabId, updateHash: boolean): void {
 
   document.body.dataset.tab = tab;
   viewShowcase.hidden = tab !== "showcase";
+  if (tab !== "editor" && !viewEditor.hidden) editor?.hide();
+  viewEditor.hidden = tab !== "editor";
   viewPlayground.hidden = tab !== "playground";
   viewAot.hidden = tab !== "aot";
 
@@ -79,7 +97,9 @@ function switchTab(tab: TabId, updateHash: boolean): void {
     btn.setAttribute("aria-current", isActive ? "page" : "false");
   }
 
-  if (tab === "playground") {
+  if (tab === "editor") {
+    void showEditor();
+  } else if (tab === "playground") {
     void ensurePlayground();
   } else if (tab === "aot") {
     void ensureAot();

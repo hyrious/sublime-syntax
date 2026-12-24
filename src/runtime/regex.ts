@@ -7,12 +7,8 @@ export interface RegexMatch {
   readonly indices: readonly ([number, number] | undefined)[];
 }
 
-// Runtime regex entry: either an IR `CompiledRegex`, a pre-built native `RegExp` literal,
-// or a tuple `[RegExp, EmulatedRegexOptions, anchoredAtLineStart?]` from AOT codegen.
-export type RuntimeRegexEntry =
-  | CompiledRegex
-  | RegExp
-  | readonly [RegExp, EmulatedRegexOptions | undefined, boolean?];
+export type PackedRegex = readonly [string, string, (EmulatedRegexOptions | null)?, 1?];
+export type RuntimeRegexEntry = CompiledRegex | RegExp | PackedRegex;
 
 interface CaptureRule {
   hidden?: boolean;
@@ -84,36 +80,6 @@ function remapIndices(
   return out;
 }
 
-// Checks whether a regex source can only ever match at index 0 of a single line.
-function isAnchoredAtLineStart(source: string): boolean {
-  if (source.length == 0 || source.charCodeAt(0) != 94 /* '^' */) {
-    return false;
-  }
-  let depth = 0;
-  let inClass = false;
-  for (let i = 1; i < source.length; i++) {
-    const ch = source.charCodeAt(i);
-    if (ch == 92 /* '\\' */) {
-      i++;
-      continue;
-    }
-    if (inClass) {
-      if (ch == 93 /* ']' */) inClass = false;
-      continue;
-    }
-    if (ch == 91 /* '[' */) {
-      inClass = true;
-    } else if (ch == 40 /* '(' */) {
-      depth++;
-    } else if (ch == 41 /* ')' */) {
-      if (depth > 0) depth--;
-    } else if (ch == 124 /* '|' */ && depth == 0) {
-      return false;
-    }
-  }
-  return true;
-}
-
 const BACKREF_PLACEHOLDER_RE = /__SUBLIME_BR_(\d+)__/g;
 const BACKREF_CACHE_LIMIT = 256;
 
@@ -123,8 +89,7 @@ interface BackrefTemplate {
   readonly flags: string;
 }
 
-function parseBackrefTemplate(re: RegExp): BackrefTemplate | null {
-  const source = re.source;
+function parseBackrefTemplate(source: string, flags: string): BackrefTemplate | null {
   if (!source.includes("__SUBLIME_BR_")) return null;
   const parts: string[] = [];
   const groups: number[] = [];
@@ -138,15 +103,21 @@ function parseBackrefTemplate(re: RegExp): BackrefTemplate | null {
   }
   if (groups.length == 0) return null;
   parts.push(source.slice(lastIndex));
-  return { parts, groups, flags: re.flags };
+  return { parts, groups, flags };
 }
 
 function escapeRegExpLiteral(text: string): string {
   return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
+function splitsPair(text: string, pos: number): boolean {
+  return (text.charCodeAt(pos) & 0xfc00) == 0xdc00 &&
+    (text.charCodeAt(pos - 1) & 0xfc00) == 0xd800;
+}
+
 export class RegexRunner {
-  private readonly regexes: RegExp[];
+  private readonly regexes: (RegExp | undefined)[];
+  private readonly compiled: readonly RuntimeRegexEntry[];
   private readonly emulations: (EmulationState | null)[];
   private readonly anchored: Uint8Array;
   private readonly backrefTemplates: (BackrefTemplate | null)[];
@@ -161,6 +132,7 @@ export class RegexRunner {
 
   constructor(compiled: readonly RuntimeRegexEntry[]) {
     const n = compiled.length;
+    this.compiled = compiled;
     this.regexes = new Array(n);
     this.emulations = new Array(n);
     this.anchored = new Uint8Array(n);
@@ -174,36 +146,28 @@ export class RegexRunner {
 
     for (let i = 0; i < n; i++) {
       const entry = compiled[i];
+      const source = "source" in entry ? entry.source : entry[0];
+      const flags = "flags" in entry ? entry.flags : entry[1];
       if (entry instanceof RegExp) {
         this.regexes[i] = entry;
         this.emulations[i] = null;
-        if (isAnchoredAtLineStart(entry.source)) {
-          this.anchored[i] = 1;
-        }
-      } else if (Array.isArray(entry)) {
-        const re = entry[0] as RegExp;
-        const opts = entry[1] as EmulatedRegexOptions | undefined;
-        const anch = entry[2] as boolean | undefined;
-        this.regexes[i] = re;
-        this.emulations[i] = opts != null ? buildEmulationState(opts) : null;
-        if (anch ?? isAnchoredAtLineStart(re.source)) {
-          this.anchored[i] = 1;
-        }
       } else {
-        const r = entry as CompiledRegex;
-        this.regexes[i] = new RegExp(r.source, r.flags);
-        this.emulations[i] =
-          r.kind == "emulated" && r.options != null ? buildEmulationState(r.options) : null;
-        if (r.anchoredAtLineStart) {
-          this.anchored[i] = 1;
-        }
+        const options = "source" in entry ? entry.options : entry[2];
+        this.emulations[i] = options ? buildEmulationState(options) : null;
+        this.anchored[i] = Number(("source" in entry ? entry.anchoredAtLineStart : entry[3]) ?? 0);
       }
-      this.backrefTemplates[i] = parseBackrefTemplate(this.regexes[i]);
-      const re = this.regexes[i];
-      if (re.global && !re.sticky && !this.emulations[i]?.clipSearch && this.backrefTemplates[i] == null) {
+      this.backrefTemplates[i] = parseBackrefTemplate(source, flags);
+      if (flags.includes("g") && !flags.includes("y") && !this.emulations[i]?.clipSearch && this.backrefTemplates[i] == null) {
         this.cacheable[i] = 1;
       }
     }
+  }
+
+  private compile(id: number): RegExp {
+    const entry = this.compiled[id];
+    const re = "source" in entry ? new RegExp(entry.source, entry.flags) : new RegExp(entry[0], entry[1]);
+    this.regexes[id] = re;
+    return re;
   }
 
   // Invalidate the previous line's cached searches. Rewinding within a line must not call this:
@@ -249,7 +213,7 @@ export class RegexRunner {
 
   // Test whether `regexId` matches anywhere in `target` (used for `first_line_match`).
   test(regexId: RegexId, target: string): boolean {
-    const re = this.regexes[regexId];
+    const re = this.regexes[regexId] ?? this.compile(regexId);
     re.lastIndex = 0;
     return re.exec(target) != null;
   }
@@ -270,7 +234,6 @@ export class RegexRunner {
       return null;
     }
 
-    const tpl = this.backrefTemplates[regexId];
     const slot = regexId * 2 + (skipEmpty ? 1 : 0);
     const canCache = isFullLine && this.cacheable[regexId] == 1;
     if (canCache && this.cacheGeneration[slot] == this.generation && cursor >= this.cacheCursor[slot]) {
@@ -281,7 +244,24 @@ export class RegexRunner {
       if (cached == null || cursor <= cached.start) return cached;
     }
 
-    const re = tpl != null ? this.instantiateBackrefRegex(regexId, tpl, backrefs) : this.regexes[regexId];
+    const match = this.execute(regexId, target, cursor, backrefs, skipEmpty);
+    if (canCache) {
+      this.cacheGeneration[slot] = this.generation;
+      this.cacheCursor[slot] = cursor;
+      this.cacheMatch[slot] = match;
+    }
+    return match;
+  }
+
+  private execute(
+    regexId: RegexId,
+    target: string,
+    cursor: number,
+    backrefs: readonly (string | undefined)[] | undefined,
+    skipEmpty: boolean,
+  ): RegexMatch | null {
+    const tpl = this.backrefTemplates[regexId];
+    const re = tpl != null ? this.instantiateBackrefRegex(regexId, tpl, backrefs) : this.regexes[regexId] ?? this.compile(regexId);
     const emu = this.emulations[regexId];
 
     type ExecWithIndices = (RegExpExecArray & { indices?: ([number, number] | undefined)[] }) | null;
@@ -299,11 +279,17 @@ export class RegexRunner {
         offset = 0;
         execResult = re.exec(target) as ExecWithIndices;
       }
-      if (execResult == null || !skipEmpty || execResult[0].length > 0) {
+      if (execResult == null) break;
+      const start = execResult.index + offset;
+      // A negative lookahead can succeed between surrogates. Starting another
+      // Unicode search there can rewind to the high surrogate and loop forever.
+      if (start < searchPos || splitsPair(target, start)) {
+        searchPos = Math.max(searchPos, start) + 1;
+      } else if (skipEmpty && !execResult[0].length) {
+        searchPos = advanceCodePoint(target, start);
+      } else {
         break;
       }
-      const emptyPos = execResult.index + offset;
-      searchPos = advanceCodePoint(target, emptyPos);
       execResult = null;
     }
 
@@ -335,11 +321,6 @@ export class RegexRunner {
       match = { start, end, indices };
     }
 
-    if (canCache) {
-      this.cacheGeneration[slot] = this.generation;
-      this.cacheCursor[slot] = cursor;
-      this.cacheMatch[slot] = match;
-    }
     return match;
   }
 }

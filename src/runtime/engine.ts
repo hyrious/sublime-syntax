@@ -32,16 +32,16 @@ export interface ContextFrame {
   readonly backrefs: readonly (string | undefined)[] | undefined;
 }
 
-export interface BranchPoint {
+interface BranchPoint {
   readonly name: string;
   readonly alternatives: readonly ContextId[];
-  readonly nextAlternative: number;
-  readonly line: number;
+  nextAlternative: number;
   readonly cursor: number;
   readonly stateSnapshot: ParserState;
   // Decisions already rejected at match.start before this branch was entered.
   readonly skippedPatterns: readonly MatchPattern[];
-  readonly prefixEvents: ScopeEvent[];
+  readonly eventCount: number;
+  readonly contextEventCount: number;
   readonly withPrototype: ContextId | undefined;
   readonly inheritedDynamicProtos: ContextId[];
   readonly pattern: MatchPattern;
@@ -50,37 +50,16 @@ export interface BranchPoint {
   readonly backrefs: readonly (string | undefined)[] | undefined;
 }
 
-export interface RewindRequest {
-  readonly toLine: number;
-  readonly cursor: number;
-  readonly state: ParserState;
-  readonly prefixEvents: ScopeEvent[];
-  readonly skippedPatterns: readonly MatchPattern[];
-}
-
 export interface ParserState {
   contextStack: ContextFrame[];
   scopeStack: ScopeId[];
   clearStack: ScopeId[][];
   embedEscapes: EmbedEscape[];
-  branchPoints: BranchPoint[];
-  // Rewinds already spent per branch anchor line. Deliberately outside the branch snapshot: a rewind
-  // restores contexts and events but must not give the anchor line a fresh budget. Pruned with the
-  // branch points it belongs to.
-  branchRewinds: Map<number, number>;
-  line: number;
-}
-
-export interface ResumeContext {
-  readonly cursor: number;
-  readonly prefixEvents: ScopeEvent[];
-  readonly skippedPatterns: readonly MatchPattern[];
 }
 
 export interface HighlightLineResult {
   readonly events: ScopeEvent[];
   readonly endState: ParserState;
-  readonly rewind: RewindRequest | undefined;
 }
 
 export interface LineHighlightEntry {
@@ -90,8 +69,20 @@ export interface LineHighlightEntry {
   readonly endState: ParserState;
 }
 
+export interface LineEdit {
+  // Replace [from, to) in the old document with whole lines without LF terminators.
+  readonly from: number;
+  readonly to: number;
+  readonly lines: readonly string[];
+}
+
 export interface DocumentHighlightResult {
+  readonly highlighter: Highlighter;
+  readonly lines: readonly string[];
   readonly lineResults: LineHighlightEntry[];
+  // Half-open range of lines parsed during this update.
+  readonly from: number;
+  readonly to: number;
 }
 
 export interface Token {
@@ -116,11 +107,9 @@ export interface Highlighter {
   highlightLine(
     line: string,
     state: ParserState,
-    resume?: ResumeContext,
   ): HighlightLineResult;
   tokenizeLine(line: string, state: ParserState): TokenizeLineResult;
-  // Highlight a multi-line document with cross-line branch/fail backtracking up to 128 lines.
-  highlightDocument(lines: readonly string[]): DocumentHighlightResult;
+  highlightDocument(lines: readonly string[], previous?: DocumentHighlightResult): DocumentHighlightResult;
   tokenizeDocument(lines: readonly string[]): Token[][];
   // On-demand single-line inspection (Sublime-style): re-runs one line from its start state
   // to return the exact scope stack and context stack at `column` with zero hot-path overhead.
@@ -146,43 +135,134 @@ interface ActiveCapture {
 
 const MAX_STACK_DEPTH = 128;
 const MAX_ZERO_WIDTH_STEPS = 64;
-const MAX_BRANCH_REWIND_LINES = 128;
-// Per anchor line, counted across replays so re-entering the same line cannot reset it. Exceeding it
-// drops the branch point instead of spinning on a fail loop.
 const MAX_BRANCH_REWINDS_PER_LINE = 256;
 
 // Drop live branch points anchored at the current (line, cursor) when escaping a zero-width
 // cycle via a forced character advance, so a subsequent `fail` cannot rewind back into the stuck cycle.
-function pruneSameCursorBranchPoints(state: ParserState, cursor: number): void {
-  const bps = state.branchPoints;
+function pruneSameCursorBranchPoints(bps: BranchPoint[], cursor: number): void {
   for (let i = bps.length - 1; i >= 0; i--) {
     const bp = bps[i];
-    if (bp.line == state.line && (bp.cursor == cursor || bp.match.start == cursor)) {
+    if (bp.cursor == cursor || bp.match.start == cursor) {
       bps.splice(i, 1);
     }
   }
 }
 
-function cloneState(state: ParserState, branchRewinds = state.branchRewinds): ParserState {
+function cloneState(state: ParserState): ParserState {
+  // Frames, saved scopes and escapes are immutable once pushed.
   return {
-    contextStack: state.contextStack.map((f) => ({
-      syntaxId: f.syntaxId,
-      contextId: f.contextId,
-      dynamicPrototypes: f.dynamicPrototypes.slice(),
-      suppressOwnPrototype: f.suppressOwnPrototype,
-      metaScopeCount: f.metaScopeCount,
-      metaContentScopeCount: f.metaContentScopeCount,
-      hasClearScopes: f.hasClearScopes,
-      embedScopeCount: f.embedScopeCount,
-      backrefs: f.backrefs,
-    })),
+    contextStack: state.contextStack.slice(),
     scopeStack: state.scopeStack.slice(),
-    clearStack: state.clearStack.map((s) => s.slice()),
+    clearStack: state.clearStack.slice(),
     embedEscapes: state.embedEscapes.slice(),
-    branchPoints: state.branchPoints.slice(),
-    branchRewinds: new Map(branchRewinds),
-    line: state.line,
   };
+}
+
+export function editDocument(
+  previous: DocumentHighlightResult,
+  edit: LineEdit,
+  maxLineLength = Infinity,
+): DocumentHighlightResult {
+  const old = previous.lines;
+  let { from, to } = edit;
+  if (!Number.isInteger(from) || !Number.isInteger(to) || from < 0 || to < from || to > old.length) {
+    throw new RangeError("Line edit outside the document");
+  }
+  const count = edit.lines.length;
+  const size = old.length + count - (to - from);
+  const lines = size == old.length ? old.slice() : old.slice(0, from);
+  for (let i = 0; i < count; i++) {
+    let text = edit.lines[i];
+    if (text.includes("\n")) throw new TypeError("Expected a single line without LF");
+    if (text.length > maxLineLength) text = "";
+    lines[from + i] = from + i + 1 < size ? text + "\n" : text;
+  }
+  if (size != old.length) {
+    for (let i = to; i < old.length; i++) lines.push(old[i]);
+  }
+  if (size == 0) lines.push("");
+
+  // Appending or deleting at EOF can change the preceding line's terminator.
+  if (from > 0 && to == old.length) {
+    const last = lines[from - 1];
+    if (last.endsWith("\n") != (from < size)) {
+      lines[from - 1] = from < size ? last + "\n" : last.slice(0, -1);
+      from--;
+    }
+  }
+  return parseRange(previous.highlighter, lines, previous, from, lines.length - (old.length - to));
+}
+
+function parseRange(
+  highlighter: Highlighter,
+  lines: readonly string[],
+  previous: DocumentHighlightResult | undefined,
+  from: number,
+  suffix: number,
+): DocumentHighlightResult {
+  const old = previous?.lines ?? [];
+  const delta = lines.length - old.length;
+  const lineResults = previous?.lineResults.slice(0, delta ? from : lines.length) ?? [];
+  let state = from ? lineResults[from - 1].endState : highlighter.createState();
+  let to = from;
+  for (; to < lines.length; to++) {
+    if (previous && to >= suffix) {
+      const i = to - delta;
+      const before = i ? previous.lineResults[i - 1].endState : highlighter.createState();
+      if (sameState(state, before)) {
+        if (delta) {
+          for (let j = i; j < old.length; j++) lineResults.push(previous.lineResults[j]);
+        }
+        break;
+      }
+    }
+    const line = lines[to];
+    const result = highlighter.highlightLine(line, state);
+    lineResults[to] = {
+      startScopes: state.scopeStack,
+      startClearStack: state.clearStack,
+      events: result.events,
+      endState: result.endState,
+    };
+    state = result.endState;
+  }
+  return { highlighter, lines, lineResults, from, to };
+}
+
+function equalArray<T>(a: readonly T[] | undefined, b: readonly T[] | undefined): boolean {
+  if (a === b) return true;
+  if (!a || !b || a.length != b.length) return false;
+  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+  return true;
+}
+
+function sameState(a: ParserState, b: ParserState): boolean {
+  if (a === b) return true;
+  if (a.contextStack.length != b.contextStack.length ||
+      a.clearStack.length != b.clearStack.length ||
+      a.embedEscapes.length != b.embedEscapes.length ||
+      !equalArray(a.scopeStack, b.scopeStack)) return false;
+  for (let i = 0; i < a.clearStack.length; i++) {
+    if (!equalArray(a.clearStack[i], b.clearStack[i])) return false;
+  }
+  for (let i = 0; i < a.contextStack.length; i++) {
+    const x = a.contextStack[i];
+    const y = b.contextStack[i];
+    // All remaining frame fields are derived from the context.
+    if (x !== y && (x.contextId != y.contextId ||
+        x.suppressOwnPrototype != y.suppressOwnPrototype ||
+        x.embedScopeCount != y.embedScopeCount ||
+        !equalArray(x.dynamicPrototypes, y.dynamicPrototypes) ||
+        !equalArray(x.backrefs, y.backrefs))) return false;
+  }
+  for (let i = 0; i < a.embedEscapes.length; i++) {
+    const x = a.embedEscapes[i];
+    const y = b.embedEscapes[i];
+    if (x !== y && (x.escapeRegex != y.escapeRegex || x.escapeCaptures !== y.escapeCaptures ||
+        x.popToDepth != y.popToDepth || x.embedScopeCount != y.embedScopeCount ||
+        !equalArray(x.backrefs, y.backrefs))) return false;
+  }
+  return true;
 }
 
 function flattenContextPatterns(
@@ -278,7 +358,7 @@ function emitCaptures(
   }
 }
 
-function applySingleScopeEvent(
+export function applySingleScopeEvent(
   ev: ScopeEvent,
   scopeStack: ScopeId[],
   clearStack: ScopeId[][],
@@ -291,7 +371,7 @@ function applySingleScopeEvent(
       break;
     case "pop":
       if (ev.count > 0) {
-        scopeStack.splice(Math.max(0, scopeStack.length - ev.count), ev.count);
+        scopeStack.length = Math.max(0, scopeStack.length - ev.count);
       }
       break;
     case "clear":
@@ -587,18 +667,14 @@ export class RuntimeHighlighter implements Highlighter {
       scopeStack,
       clearStack,
       embedEscapes: [],
-      branchPoints: [],
-      branchRewinds: new Map(),
-      line: 0,
     };
   }
 
   highlightLine(
     line: string,
     inputState: ParserState,
-    resume?: ResumeContext,
   ): HighlightLineResult {
-    return this.runLineInPlace(line, cloneState(inputState), resume);
+    return this.runLineInPlace(line, cloneState(inputState));
   }
 
   tokenizeLine(line: string, inputState: ParserState): TokenizeLineResult {
@@ -607,57 +683,27 @@ export class RuntimeHighlighter implements Highlighter {
     return { tokens, endState };
   }
 
-  highlightDocument(lines: readonly string[]): DocumentHighlightResult {
-    const lineResults: LineHighlightEntry[] = [];
-    let state = this.createState();
-    let i = 0;
-    let pendingResume: ResumeContext | undefined = undefined;
-
-    while (i < lines.length) {
-      const startScopes = pendingResume != null ? lineResults[i].startScopes : state.scopeStack.slice();
-      const startClearStack = pendingResume != null ? lineResults[i].startClearStack : state.clearStack.map((s) => s.slice());
-
-      // Mutate `state` in place during the line, then store an independent snapshot on the entry
-      // so incremental re-highlighting and on-demand inspection can safely reuse any line's endState.
-      const res = this.runLineInPlace(lines[i], state, pendingResume);
-      pendingResume = undefined;
-
-      if (res.rewind != null) {
-        i = res.rewind.toLine;
-        lineResults.length = i + 1;
-        state = res.rewind.state;
-        pendingResume = {
-          cursor: res.rewind.cursor,
-          prefixEvents: res.rewind.prefixEvents,
-          skippedPatterns: res.rewind.skippedPatterns,
-        };
-        continue;
-      }
-
-      const entry: LineHighlightEntry = {
-        startScopes,
-        startClearStack,
-        events: res.events,
-        endState: cloneState(res.endState),
-      };
-      if (i < lineResults.length) {
-        lineResults[i] = entry;
-      } else {
-        lineResults.push(entry);
-      }
-      state = res.endState;
-      i++;
+  highlightDocument(lines: readonly string[], previous?: DocumentHighlightResult): DocumentHighlightResult {
+    if (previous?.highlighter !== this) previous = undefined;
+    const old = previous?.lines ?? [];
+    const delta = lines.length - old.length;
+    let from = 0;
+    let suffix = lines.length;
+    while (from < lines.length && lines[from] === old[from]) from++;
+    while (suffix > from && suffix - delta > from && lines[suffix - 1] === old[suffix - delta - 1]) {
+      suffix--;
     }
 
-    return { lineResults };
+    return parseRange(this, lines.slice(), previous, from, suffix);
   }
 
   tokenizeDocument(lines: readonly string[]): Token[][] {
-    const { lineResults } = this.highlightDocument(lines);
     const result: Token[][] = [];
-    for (let i = 0; i < lineResults.length; i++) {
-      const lr = lineResults[i];
-      result.push(applyScopeEvents(lines[i].length, lr.startScopes, lr.startClearStack, lr.events));
+    let state = this.createState();
+    for (const line of lines) {
+      const { tokens, endState } = this.tokenizeLine(line, state);
+      result.push(tokens);
+      state = endState;
     }
     return result;
   }
@@ -665,7 +711,7 @@ export class RuntimeHighlighter implements Highlighter {
   inspectPosition(line: string, column: number, inputState: ParserState): PositionInspection {
     const col = Math.max(0, Math.min(column, line.length));
     const contextEvents: InternalContextEvent[] = [];
-    const { events } = this.runLineInPlace(line, cloneState(inputState), undefined, contextEvents);
+    const { events } = this.runLineInPlace(line, cloneState(inputState), contextEvents);
 
     const scopeStack = inputState.scopeStack.slice();
     const clearStack = inputState.clearStack.map((s) => s.slice());
@@ -688,26 +734,22 @@ export class RuntimeHighlighter implements Highlighter {
   private runLineInPlace(
     line: string,
     state: ParserState,
-    resume?: ResumeContext,
     contextEvents?: InternalContextEvent[],
   ): HighlightLineResult {
-    const events: ScopeEvent[] = resume != null ? resume.prefixEvents.slice() : [];
-    const branchContextPrefixes = contextEvents != null ? new Map<BranchPoint, InternalContextEvent[]>() : undefined;
+    const events: ScopeEvent[] = [];
     const runner = this.runner;
     const contexts = this.ir.contexts;
     runner.beginLine();
 
-    let cursor = resume != null ? resume.cursor : 0;
+    let cursor = 0;
     let zeroWidthSteps = 0;
     let nonConsumingPushCursor = -1;
     let nonConsumingPushPre = -1;
     let nonConsumingPushPost = -1;
     let skippedAtCursor = -1;
     let skippedPatterns: MatchPattern[] | null = null;
-    if (resume != null && resume.skippedPatterns.length > 0) {
-      skippedAtCursor = cursor;
-      skippedPatterns = resume.skippedPatterns.slice();
-    }
+    const branchPoints: BranchPoint[] = [];
+    let rewinds = 0;
 
     while (cursor <= line.length) {
       if (skippedPatterns != null && cursor != skippedAtCursor) {
@@ -828,7 +870,7 @@ export class RuntimeHighlighter implements Highlighter {
         if (earliestEscapeMatch.end == cursor) {
           zeroWidthSteps++;
           if (zeroWidthSteps > MAX_ZERO_WIDTH_STEPS) {
-            pruneSameCursorBranchPoints(state, cursor);
+            pruneSameCursorBranchPoints(branchPoints, cursor);
             cursor = advanceCodePoint(line, cursor);
             zeroWidthSteps = 0;
           }
@@ -846,7 +888,7 @@ export class RuntimeHighlighter implements Highlighter {
       const pattern = winnerPattern;
       const match = winnerMatch;
       const start = match.start;
-      const end = match.end;
+      let end = match.end;
       const action = pattern.action;
 
       // Reject zero-width match with no action to guarantee termination.
@@ -860,7 +902,7 @@ export class RuntimeHighlighter implements Highlighter {
       // loop indefinitely. Advance one character (Sublime Text / syntect semantics) so
       // inner contexts that already popped stay popped and the next token can match.
       if (winnerWouldLoop) {
-        pruneSameCursorBranchPoints(state, cursor);
+        pruneSameCursorBranchPoints(branchPoints, cursor);
         cursor = advanceCodePoint(line, cursor);
         zeroWidthSteps = 0;
         nonConsumingPushCursor = -1;
@@ -1146,12 +1188,12 @@ export class RuntimeHighlighter implements Highlighter {
             name: action.branchPoint,
             alternatives: action.alternatives,
             nextAlternative: 1,
-            line: state.line,
             cursor: end,
             stateSnapshot: snapshot,
             // Only a match starting where those patterns were rejected inherits the skip set.
             skippedPatterns: skippedPatterns != null && start == cursor ? skippedPatterns.slice() : [],
-            prefixEvents: events.slice(),
+            eventCount: events.length,
+            contextEventCount: contextEvents?.length ?? 0,
             withPrototype: pattern.withPrototype,
             inheritedDynamicProtos,
             pattern,
@@ -1159,11 +1201,7 @@ export class RuntimeHighlighter implements Highlighter {
             stackDepth,
             backrefs: branchBackrefs,
           };
-          state.branchPoints.push(bp);
-          if (branchContextPrefixes != null && contextEvents != null) {
-            branchContextPrefixes.set(bp, contextEvents.slice());
-          }
-
+          branchPoints.push(bp);
           const firstCtx = contexts[action.alternatives[0]];
           const nextDynProtos = pattern.withPrototype != null ? [...inheritedDynamicProtos, pattern.withPrototype] : inheritedDynamicProtos.slice();
 
@@ -1185,160 +1223,61 @@ export class RuntimeHighlighter implements Highlighter {
         }
       } else if (action.kind == "fail") {
         let bpIdx = -1;
-        for (let i = state.branchPoints.length - 1; i >= 0; i--) {
-          if (state.branchPoints[i].name == action.branchPoint) {
+        for (let i = branchPoints.length - 1; i >= 0; i--) {
+          if (branchPoints[i].name == action.branchPoint) {
             bpIdx = i;
             break;
           }
         }
-        if (bpIdx != -1) {
-          const bp = state.branchPoints[bpIdx];
-          const lineDist = state.line - bp.line;
-          const sameLine = bp.line == state.line;
-          const rewinds = state.branchRewinds.get(bp.line) ?? 0;
-          // Counted against the anchor line, and cross-line rewinds count too: each one replays every
-          // line in between.
-          const withinRewindBudget = lineDist <= MAX_BRANCH_REWIND_LINES && rewinds < MAX_BRANCH_REWINDS_PER_LINE;
-          if (withinRewindBudget) {
-            state.branchRewinds.set(bp.line, rewinds + 1);
-          }
-          if (bp.nextAlternative < bp.alternatives.length && withinRewindBudget) {
-            const nextAltId = bp.alternatives[bp.nextAlternative];
-            const updatedBp: BranchPoint = {
-              name: bp.name,
-              alternatives: bp.alternatives,
-              nextAlternative: bp.nextAlternative + 1,
-              line: bp.line,
-              cursor: bp.cursor,
-              stateSnapshot: bp.stateSnapshot,
-              skippedPatterns: bp.skippedPatterns,
-              prefixEvents: bp.prefixEvents,
-              withPrototype: bp.withPrototype,
-              inheritedDynamicProtos: bp.inheritedDynamicProtos,
-              pattern: bp.pattern,
-              match: bp.match,
-              stackDepth: bp.stackDepth,
-              backrefs: bp.backrefs,
-            };
-
-            const restoredState = cloneState(bp.stateSnapshot, state.branchRewinds);
-            restoredState.branchPoints.push(updatedBp);
-
-            const restoredEvents = bp.prefixEvents.slice();
-            const savedCtxPrefix = branchContextPrefixes?.get(bp);
-            if (branchContextPrefixes != null && savedCtxPrefix != null) {
-              branchContextPrefixes.set(updatedBp, savedCtxPrefix);
-            }
-            const restoredContextEvents = contextEvents != null ? (savedCtxPrefix?.slice() ?? []) : undefined;
-            const nextCtx = contexts[nextAltId];
-            const nextDynProtos = bp.withPrototype != null ? [...bp.inheritedDynamicProtos, bp.withPrototype] : bp.inheritedDynamicProtos.slice();
-
-            if (nextCtx.clearScopes != null) {
-              clearScopes(restoredState, restoredEvents, bp.match.start, nextCtx.clearScopes);
-            }
-            pushScopes(restoredState, restoredEvents, bp.match.start, nextCtx.metaScope);
-            restoredState.contextStack.push(createFrame(nextCtx, nextDynProtos, false, 0, bp.backrefs));
-            recordContexts(restoredContextEvents, bp.match.start, restoredState);
-            emitMatchScopes(restoredEvents, bp.pattern, bp.match);
-            pushScopes(restoredState, restoredEvents, bp.cursor, nextCtx.metaContentScope);
-
-            if (sameLine) {
-              state = restoredState;
-              events.length = 0;
-              for (let j = 0; j < restoredEvents.length; j++) {
-                events.push(restoredEvents[j]);
-              }
-              if (contextEvents != null && restoredContextEvents != null) {
-                contextEvents.length = 0;
-                for (let j = 0; j < restoredContextEvents.length; j++) {
-                  contextEvents.push(restoredContextEvents[j]);
-                }
-              }
-              cursor = bp.cursor;
-              // A zero-width branch rewinds onto the position where those patterns were rejected, so
-              // they stay skipped. A consuming branch lands past it and the set no longer applies.
-              if (bp.cursor == bp.match.start) {
-                skippedAtCursor = cursor;
-                skippedPatterns = bp.skippedPatterns.slice();
-              } else {
-                skippedAtCursor = -1;
-                skippedPatterns = null;
-              }
-              zeroWidthSteps = 0;
-              nonConsumingPushCursor = -1;
-              nonConsumingPushPre = -1;
-              nonConsumingPushPost = -1;
-              continue;
-            } else {
-              return {
-                events,
-                endState: state,
-                rewind: {
-                  toLine: bp.line,
-                  cursor: bp.cursor,
-                  state: restoredState,
-                  prefixEvents: restoredEvents,
-                  skippedPatterns: bp.cursor == bp.match.start ? bp.skippedPatterns : [],
-                },
-              };
-            }
-          } else if (withinRewindBudget) {
-            // All branch alternatives exhausted: rewind to before the branch match and
-            // skip the failed branch pattern at `bp.match.start` so subsequent rules can match.
-            const restoredState = cloneState(bp.stateSnapshot, state.branchRewinds);
-            const restoredEvents = bp.prefixEvents.slice();
-            const savedCtxPrefix = branchContextPrefixes?.get(bp);
-            const restoredContextEvents = contextEvents != null ? (savedCtxPrefix?.slice() ?? []) : undefined;
-
-            if (sameLine) {
-              state = restoredState;
-              events.length = 0;
-              for (let j = 0; j < restoredEvents.length; j++) {
-                events.push(restoredEvents[j]);
-              }
-              if (contextEvents != null && restoredContextEvents != null) {
-                contextEvents.length = 0;
-                for (let j = 0; j < restoredContextEvents.length; j++) {
-                  contextEvents.push(restoredContextEvents[j]);
-                }
-              }
-              cursor = bp.match.start;
-              skippedAtCursor = cursor;
-              skippedPatterns = [...bp.skippedPatterns, bp.pattern];
-              zeroWidthSteps = 0;
-              nonConsumingPushCursor = -1;
-              nonConsumingPushPre = -1;
-              nonConsumingPushPost = -1;
-              continue;
-            } else {
-              return {
-                events,
-                endState: state,
-                rewind: {
-                  toLine: bp.line,
-                  cursor: bp.match.start,
-                  state: restoredState,
-                  prefixEvents: restoredEvents,
-                  skippedPatterns: [...bp.skippedPatterns, bp.pattern],
-                },
-              };
-            }
+        if (bpIdx != -1 && rewinds++ < MAX_BRANCH_REWINDS_PER_LINE) {
+          const bp = branchPoints[bpIdx];
+          branchPoints.length = bpIdx;
+          events.length = bp.eventCount;
+          if (contextEvents) contextEvents.length = bp.contextEventCount;
+          skippedPatterns = null;
+          if (bp.nextAlternative < bp.alternatives.length) {
+            state = cloneState(bp.stateSnapshot);
+            const next = contexts[bp.alternatives[bp.nextAlternative++]];
+            branchPoints.push(bp);
+            const protos = bp.withPrototype == null
+              ? bp.inheritedDynamicProtos : [...bp.inheritedDynamicProtos, bp.withPrototype];
+            if (next.clearScopes != null) clearScopes(state, events, bp.match.start, next.clearScopes);
+            pushScopes(state, events, bp.match.start, next.metaScope);
+            state.contextStack.push(createFrame(next, protos, false, 0, bp.backrefs));
+            recordContexts(contextEvents, bp.match.start, state);
+            emitMatchScopes(events, bp.pattern, bp.match);
+            pushScopes(state, events, bp.cursor, next.metaContentScope);
+            cursor = bp.cursor;
+            if (cursor == bp.match.start) skippedPatterns = bp.skippedPatterns.slice();
           } else {
-            state.branchPoints.splice(bpIdx, 1);
+            state = bp.stateSnapshot;
+            cursor = bp.match.start;
+            skippedPatterns = [...bp.skippedPatterns, bp.pattern];
           }
+          skippedAtCursor = cursor;
+          zeroWidthSteps = 0;
+          nonConsumingPushCursor = -1;
+          continue;
         }
-        emitMatchScopes(events, pattern, match);
+        if (state.contextStack.length > 1) {
+          // An earlier line committed this branch. Retry the token in the parent.
+          popFrameCompletely(state, events, start);
+          recordContexts(contextEvents, start, state);
+          end = start;
+        } else {
+          emitMatchScopes(events, pattern, match);
+        }
       }
 
       // Prune branch points whose owning stack frame was popped.
-      while (state.branchPoints.length > 0 && state.contextStack.length <= state.branchPoints[state.branchPoints.length - 1].stackDepth) {
-        state.branchPoints.pop();
+      while (branchPoints.length > 0 && state.contextStack.length <= branchPoints[branchPoints.length - 1].stackDepth) {
+        branchPoints.pop();
       }
 
       if (end == cursor) {
         zeroWidthSteps++;
         if (zeroWidthSteps > MAX_ZERO_WIDTH_STEPS) {
-          pruneSameCursorBranchPoints(state, cursor);
+          pruneSameCursorBranchPoints(branchPoints, cursor);
           cursor = advanceCodePoint(line, cursor);
           zeroWidthSteps = 0;
           nonConsumingPushCursor = -1;
@@ -1354,24 +1293,7 @@ export class RuntimeHighlighter implements Highlighter {
       }
     }
 
-    state.line++;
-    const minLine = state.line - MAX_BRANCH_REWIND_LINES;
-    if (state.branchRewinds.size > 0) {
-      for (const anchorLine of state.branchRewinds.keys()) {
-        if (anchorLine < minLine) state.branchRewinds.delete(anchorLine);
-      }
-    }
-    if (state.branchPoints.length > 0) {
-      let keepFrom = 0;
-      while (keepFrom < state.branchPoints.length && state.branchPoints[keepFrom].line < minLine) {
-        keepFrom++;
-      }
-      if (keepFrom > 0) {
-        state.branchPoints.splice(0, keepFrom);
-      }
-    }
-
-    return { events, endState: state, rewind: undefined };
+    return { events, endState: state };
   }
 }
 

@@ -2,6 +2,7 @@ import type { SelectorAstNode } from "../ir.ts";
 
 export interface ScopeSelector {
   readonly raw: string;
+  readonly ast?: SelectorAstNode;
   matches(scopeStack: readonly string[]): boolean;
   // Returns 0 if no match, otherwise a positive specificity score.
   score(scopeStack: readonly string[]): number;
@@ -32,6 +33,23 @@ function atomPrefixScore(actual: string, expected: string): number {
     return countSegments(expected) * 2;
   }
   return 0;
+}
+
+// Every successful match must contain the last atom of at least one positive path.
+// Exclusions and negation still need the full selector evaluation.
+export function isSelectorCandidate(node: SelectorAstNode, scope: string): boolean {
+  switch (node.kind) {
+    case "path":
+      return !node.atoms.length || atomPrefixScore(scope, node.atoms[node.atoms.length - 1]) > 0;
+    case "or":
+      return isSelectorCandidate(node.left, scope) || isSelectorCandidate(node.right, scope);
+    case "and":
+      return isSelectorCandidate(node.right, scope);
+    case "minus":
+      return isSelectorCandidate(node.left, scope);
+    case "not":
+      return true;
+  }
 }
 
 function scorePath(atoms: readonly string[], stack: readonly string[]): number {
@@ -163,6 +181,7 @@ export function evalSelectorMatchedIndices(node: SelectorAstNode, stack: readonl
 export function createSelectorFromAst(raw: string, ast: SelectorAstNode): ScopeSelector {
   return {
     raw,
+    ast,
     score(scopeStack: readonly string[]): number {
       return evalSelectorScore(ast, scopeStack);
     },

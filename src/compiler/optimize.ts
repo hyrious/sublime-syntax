@@ -1,6 +1,7 @@
 import type {
   CompiledAction,
   CompiledContext,
+  CompiledCapture,
   CompiledEngine,
   CompiledLanguage,
   CompiledPattern,
@@ -127,10 +128,18 @@ function flattenSmartPatterns(
   return result;
 }
 
+function remapCaptures(
+  captures: readonly CompiledCapture[] | undefined,
+  scopeId: (id: number) => number,
+): CompiledCapture[] | undefined {
+  return captures?.map((c) => ({ group: c.group, scopes: c.scopes.map(scopeId) }));
+}
+
 function remapAction(
   action: CompiledAction | undefined,
   ctxMap: Int32Array,
   regexMap: Int32Array,
+  scopeId: (id: number) => number,
 ): CompiledAction | undefined {
   if (action == null) return undefined;
   switch (action.kind) {
@@ -153,9 +162,9 @@ function remapAction(
       return {
         kind: "embed",
         target: ctxMap[action.target],
-        embedScope: action.embedScope,
+        embedScope: action.embedScope.map(scopeId),
         escape: regexMap[action.escape],
-        escapeCaptures: action.escapeCaptures,
+        escapeCaptures: remapCaptures(action.escapeCaptures, scopeId),
         pop: action.pop,
       };
     case "branch":
@@ -213,26 +222,18 @@ export function optimizeEngine(
   for (let i = 0; i < engine.languages.length; i++) {
     markCtx(engine.languages[i].rootContext);
   }
-  for (let i = 0; i < engine.prototypes.length; i++) {
-    if (engine.prototypes[i] >= 0) {
-      markCtx(engine.prototypes[i]);
-    }
-  }
-
+  const activeSyntax = new Set<number>();
   for (let head = 0; head < queue.length; head++) {
     const ctx = workingContexts[queue[head]];
+    if (!activeSyntax.has(ctx.syntaxId)) {
+      activeSyntax.add(ctx.syntaxId);
+      markCtx(engine.prototypes[ctx.syntaxId]);
+    }
     const pats = ctx.patterns;
     for (let i = 0; i < pats.length; i++) {
       const p = pats[i];
       if (p.kind == "include") {
         markCtx(p.target);
-        if (p.applyPrototype) {
-          const tCtx = workingContexts[p.target];
-          const protoId = engine.prototypes[tCtx.syntaxId];
-          if (protoId != null && protoId >= 0) {
-            markCtx(protoId);
-          }
-        }
       } else {
         if (p.withPrototype != null) {
           markCtx(p.withPrototype);
@@ -297,6 +298,16 @@ export function optimizeEngine(
   }
 
   // Step 4: Rebuild contexts, prototypes, and languages with dense remapped IDs.
+  const scopes: string[] = [];
+  const scopeMap = new Int32Array(engine.scopes.length).fill(-1);
+  function scopeId(id: number): number {
+    if (scopeMap[id] == -1) {
+      scopeMap[id] = scopes.length;
+      scopes.push(engine.scopes[id]);
+    }
+    return scopeMap[id];
+  }
+
   let hasAnyInclude = false;
   const newContexts: CompiledContext[] = new Array(nextCtxId);
   for (let i = 0; i < workingContexts.length; i++) {
@@ -315,9 +326,9 @@ export function optimizeEngine(
       return {
         kind: "match",
         regex: regexMap[p.regex],
-        scope: p.scope,
-        captures: p.captures,
-        action: remapAction(p.action, ctxMap, regexMap),
+        scope: p.scope.map(scopeId),
+        captures: remapCaptures(p.captures, scopeId),
+        action: remapAction(p.action, ctxMap, regexMap, scopeId),
         withPrototype: p.withPrototype != null ? ctxMap[p.withPrototype] : undefined,
       };
     });
@@ -326,8 +337,8 @@ export function optimizeEngine(
       id: newId,
       syntaxId: old.syntaxId,
       name: stripNames ? undefined : old.name,
-      metaScope: old.metaScope,
-      metaContentScope: old.metaContentScope,
+      metaScope: old.metaScope.map(scopeId),
+      metaContentScope: old.metaContentScope.map(scopeId),
       metaIncludePrototype: old.metaIncludePrototype,
       clearScopes: old.clearScopes,
       patterns: newPatterns,
@@ -338,17 +349,18 @@ export function optimizeEngine(
   const newLanguages: CompiledLanguage[] = engine.languages.map((lang) => ({
     ...lang,
     rootContext: ctxMap[lang.rootContext],
+    rootScopes: lang.rootScopes.map(scopeId),
     firstLineMatch: lang.firstLineMatch >= 0 ? regexMap[lang.firstLineMatch] : -1,
   }));
 
   return {
     formatVersion: 2,
     syntaxVersion: 2,
-    scopes: engine.scopes,
+    scopes,
     contexts: newContexts,
     regexes: newRegexes,
     prototypes: newPrototypes,
-    syntaxRootScopes: engine.syntaxRootScopes,
+    syntaxRootScopes: engine.syntaxRootScopes.map((ids, i) => activeSyntax.has(i) ? ids.map(scopeId) : []),
     syntaxVersions: engine.syntaxVersions,
     languages: newLanguages,
     symbolRules: engine.symbolRules,

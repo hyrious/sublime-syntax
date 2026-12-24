@@ -26,3 +26,4 @@ export {
   parseSymbolTransformationSpecs,
   parseTmPreferences,
 } from "../indexer/preferences.ts";
+export { selectLanguages } from "./subset.ts";

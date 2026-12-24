@@ -1,3 +1,4 @@
+import { languages } from "../src/index.ts";
 import aotPackagesData from "../.cache/site/aot-packages.json";
 import coreRuntimeIife from "../.cache/site/core-runtime.txt?raw";
 import { compileEngine, emitEngineModule, type EngineFeature } from "../src/compiler/index.ts";
@@ -46,13 +47,13 @@ async function measureGzipBytes(text: string): Promise<number | null> {
 
 function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
-  return `${(bytes / 1024).toFixed(1)} kB`;
+  return `${(bytes / 1024).toFixed(1)} KiB`;
 }
 
 function makeStandaloneEsm(esmCode: string): string {
   const importRe = /^import\s*\{([^}]+)\}\s*from\s*["']@hyrious\/sublime-syntax\/core["'];?\s*$/m;
   const match = importRe.exec(esmCode);
-  if (!match) return esmCode;
+  if (!match) throw new Error("Could not locate the core runtime import.");
   const specifiers = match[1]!.trim();
   const replacement = [
     "// @hyrious/sublime-syntax/core (inlined standalone zero-dependency runtime)",
@@ -84,7 +85,6 @@ export function mountAotBuilder(container: HTMLElement): { destroy(): void } {
   const customFiles: CustomFileEntry[] = [];
 
   let format: OutputFormat = "esm";
-  let featHighlight = true;
   let featIndex = true;
   let stripNames = true;
   let flattenIncludes = true;
@@ -110,13 +110,13 @@ export function mountAotBuilder(container: HTMLElement): { destroy(): void } {
         <section class="aot-card">
           <div class="aot-card-head">
             <div>
-              <h2>1. Select Languages</h2>
-              <p class="aot-sub">Official <code>sublimehq/Packages</code> grammars bundled for offline browser AOT compilation.</p>
+              <h2>Grammar Packages</h2>
+              <p class="aot-sub">Available grammars and embeddings differ from the default bundle.</p>
             </div>
             <div class="aot-quick-btns">
               <button type="button" class="btn-ghost" data-quick="minimal">Minimal</button>
               <button type="button" class="btn-ghost" data-quick="web">Web</button>
-              <button type="button" class="btn-ghost" data-quick="all">All</button>
+              <button type="button" class="btn-ghost" data-quick="all">All Packages</button>
               <button type="button" class="btn-ghost" data-quick="clear">Clear</button>
             </div>
           </div>
@@ -126,8 +126,7 @@ export function mountAotBuilder(container: HTMLElement): { destroy(): void } {
         <section class="aot-card">
           <div class="aot-card-head">
             <div>
-              <h2>2. Custom Grammars <span class="muted">(optional)</span></h2>
-              <p class="aot-sub">Drop or upload your own <code>.sublime-syntax</code> or <code>.tmPreferences</code> files to include in the bundle.</p>
+              <h2>Custom Grammars</h2>
             </div>
             <label class="btn-ghost aot-upload-btn">
               Add Files
@@ -143,7 +142,7 @@ export function mountAotBuilder(container: HTMLElement): { destroy(): void } {
         <section class="aot-card">
           <div class="aot-card-head">
             <div>
-              <h2>3. Build Options</h2>
+              <h2>Build Options</h2>
             </div>
           </div>
           <div class="aot-options-grid">
@@ -151,27 +150,23 @@ export function mountAotBuilder(container: HTMLElement): { destroy(): void } {
               <span class="aot-opt-label">Output Format</span>
               <label class="radio-row">
                 <input type="radio" name="aot-format" value="esm" checked />
-                <span><strong>ESM Module</strong> — imports <code>@hyrious/sublime-syntax/core</code></span>
+                <span><strong>ESM Module</strong> imports <code>@hyrious/sublime-syntax/core</code></span>
               </label>
               <label class="radio-row">
                 <input type="radio" name="aot-format" value="standalone" />
-                <span><strong>Standalone ESM</strong> — zero external imports (inlines core runtime)</span>
+                <span><strong>Standalone ESM</strong> includes the JavaScript runtime</span>
               </label>
               <label class="radio-row">
                 <input type="radio" name="aot-format" value="json" />
-                <span><strong>JSON Data</strong> — raw packed IR payload</span>
+                <span><strong>JSON Data</strong> contains compiled grammars for <code>createEngine</code></span>
               </label>
             </div>
 
             <div class="aot-opt-group">
               <span class="aot-opt-label">Features &amp; Optimizations</span>
               <label class="check-row">
-                <input type="checkbox" id="aot-feat-hl" checked />
-                <span>Highlight (<code>codeToHtml</code> / <code>codeToAnsi</code> / <code>codeToTokens</code>)</span>
-              </label>
-              <label class="check-row">
                 <input type="checkbox" id="aot-feat-idx" checked />
-                <span>Symbol Indexing (<code>indexFiles</code> / <code>extractSymbols</code>)</span>
+                <span>Include symbol indexing rules</span>
               </label>
               <label class="check-row">
                 <input type="checkbox" id="aot-opt-strip" checked />
@@ -183,7 +178,7 @@ export function mountAotBuilder(container: HTMLElement): { destroy(): void } {
               </label>
               <label class="check-row" id="aot-dts-row">
                 <input type="checkbox" id="aot-opt-dts" checked />
-                <span>Generate TypeScript declarations (<code>.d.ts</code>)</span>
+                <span>Generate <code>.d.ts</code> using types from <code>@hyrious/sublime-syntax/core</code></span>
               </label>
             </div>
           </div>
@@ -215,14 +210,12 @@ export function mountAotBuilder(container: HTMLElement): { destroy(): void } {
           <dl class="aot-stats-grid" id="aot-stats">
             <div><dt>Raw Size</dt><dd id="st-raw">—</dd></div>
             <div><dt>Gzip Size</dt><dd id="st-gzip">—</dd></div>
-            <div><dt>Languages</dt><dd id="st-langs">—</dd></div>
+            <div><dt>Output Languages</dt><dd id="st-langs">—</dd></div>
             <div><dt>Compile Time</dt><dd id="st-time">—</dd></div>
           </dl>
 
-          <div class="aot-ir-meta" id="aot-ir-meta"></div>
-
           <div class="aot-cli-box">
-            <div class="aot-box-label">Equivalent CLI Command</div>
+            <div class="aot-box-label">CLI for Built-in Languages</div>
             <pre class="aot-cli-code" id="aot-cli-code"></pre>
           </div>
 
@@ -253,12 +246,10 @@ export function mountAotBuilder(container: HTMLElement): { destroy(): void } {
   const stGzip = container.querySelector<HTMLElement>("#st-gzip")!;
   const stLangs = container.querySelector<HTMLElement>("#st-langs")!;
   const stTime = container.querySelector<HTMLElement>("#st-time")!;
-  const irMetaEl = container.querySelector<HTMLElement>("#aot-ir-meta")!;
   const cliCodeEl = container.querySelector<HTMLElement>("#aot-cli-code")!;
   const previewNoteEl = container.querySelector<HTMLElement>("#aot-preview-note")!;
   const previewCodeEl = container.querySelector<HTMLElement>("#aot-preview-code")!;
 
-  const featHlEl = container.querySelector<HTMLInputElement>("#aot-feat-hl")!;
   const featIdxEl = container.querySelector<HTMLInputElement>("#aot-feat-idx")!;
   const optStripEl = container.querySelector<HTMLInputElement>("#aot-opt-strip")!;
   const optFlattenEl = container.querySelector<HTMLInputElement>("#aot-opt-flatten")!;
@@ -344,35 +335,15 @@ export function mountAotBuilder(container: HTMLElement): { destroy(): void } {
   }
 
   function updateCliCommand(): void {
-    const dirs = Array.from(selectedIds).map((id) =>
-      id.includes(" ") ? `"Packages/${id}"` : `Packages/${id}`,
-    );
-    for (const f of customFiles) {
-      if (f.kind === "syntax") dirs.push(f.name.includes(" ") ? `"${f.name}"` : f.name);
-    }
-    const flags: string[] = [];
-    if (format === "json") flags.push("--format json");
-    if (stripNames) flags.push("--strip-names");
-    if (emitDts && format !== "json") flags.push("--dts");
-    const feats: string[] = [];
-    if (featHighlight) feats.push("highlight");
-    if (featIndex) feats.push("index");
-    if (feats.length === 1) flags.push(`--features ${feats[0]}`);
-
-    const outName =
-      format === "json"
-        ? "./my-engine.json"
-        : format === "standalone"
-          ? "./my-engine.standalone.mjs"
-          : "./my-engine.mjs";
-
-    cliCodeEl.textContent =
-      dirs.length === 0
-        ? "# Select at least one package or upload a .sublime-syntax file"
-        : `npx sublime-syntax compile ${dirs.join(" ")} ${flags.join(" ")} -o ${outName}`.replace(
-          /\s+/g,
-          " ",
-        );
+    const ids = languages
+      .filter((lang) => PACKAGES.some((pkg) => selectedIds.has(pkg.id) && lang.path in pkg.files))
+      .map((lang) => lang.id);
+    const args = ["npx", "@hyrious/sublime-syntax", "bundle", ...ids];
+    if (!ids.length) args.push("md", "ts", "sql");
+    if (!featIndex) args.push("--features", "highlight");
+    if (emitDts && format !== "json") args.push("--dts");
+    args.push("-o", format === "json" ? "./my-engine.json" : "./my-engine.mjs");
+    cliCodeEl.textContent = args.join(" ");
   }
 
   async function runBuild(): Promise<void> {
@@ -405,7 +376,6 @@ export function mountAotBuilder(container: HTMLElement): { destroy(): void } {
       stLangs.textContent = "0";
       stTime.textContent = "—";
       langsSummaryEl.textContent = "No languages selected.";
-      irMetaEl.textContent = "";
       previewCodeEl.textContent = "";
       previewNoteEl.textContent = "";
       dlCodeBtn.disabled = true;
@@ -415,10 +385,7 @@ export function mountAotBuilder(container: HTMLElement): { destroy(): void } {
       return;
     }
 
-    const features: EngineFeature[] = [];
-    if (featHighlight) features.push("highlight");
-    if (featIndex) features.push("index");
-    if (features.length === 0) features.push("highlight");
+    const features: EngineFeature[] = featIndex ? ["highlight", "index"] : ["highlight"];
 
     statusEl.textContent = "Compiling...";
     buildBtn.disabled = true;
@@ -470,10 +437,7 @@ export function mountAotBuilder(container: HTMLElement): { destroy(): void } {
       stTime.textContent = `${compileMs.toFixed(0)} ms`;
 
       const langIds = compiled.languages.map((l) => l.id).join(", ");
-      langsSummaryEl.textContent = `${compiled.languages.length} languages: ${langIds}`;
-      irMetaEl.textContent =
-        `IR stats: ${compiled.scopes.length} scopes · ${compiled.contexts.length} contexts · ` +
-        `${compiled.regexes.length} regexes · ${compiled.symbolRules?.length ?? 0} symbol rules`;
+      langsSummaryEl.textContent = langIds;
 
       const previewLimit = 3600;
       if (finalCode.length > previewLimit) {
@@ -488,7 +452,7 @@ export function mountAotBuilder(container: HTMLElement): { destroy(): void } {
       dlCodeBtn.textContent = format === "json" ? "Download .json" : "Download .mjs";
       filenameTagEl.textContent = lastFilename;
       dlDtsBtn.hidden = !lastOutputDts;
-      statusEl.textContent = `Built in ${compileMs.toFixed(0)}ms`;
+      statusEl.textContent = "";
       updateCliCommand();
     } catch (err) {
       errorEl.hidden = false;
@@ -530,10 +494,6 @@ export function mountAotBuilder(container: HTMLElement): { destroy(): void } {
     });
   }
 
-  featHlEl.addEventListener("change", () => {
-    featHighlight = featHlEl.checked;
-    scheduleBuild();
-  });
   featIdxEl.addEventListener("change", () => {
     featIndex = featIdxEl.checked;
     scheduleBuild();

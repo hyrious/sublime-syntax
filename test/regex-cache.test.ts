@@ -3,6 +3,13 @@ import { RegexPool } from "../src/compiler/regex.ts";
 import { RegexRunner } from "../src/runtime/regex.ts";
 
 describe("regex search cache", () => {
+  it("rejects lookaheads between surrogates and searches forward", () => {
+    const runner = new RegexRunner([/(?![^\p{space}])/gv, /(?=\P{space})/gv]);
+    runner.beginLine();
+    expect(runner.search(0, "😀 x", 0, true, undefined)?.start).toBe(2);
+    expect(runner.search(1, "😀 x", 1, true, undefined)?.start).toBe(3);
+  });
+
   it("keeps empty-match modes independent in both search orders", () => {
     for (const modes of [[true, false], [false, true]]) {
       const runner = new RegexRunner([/(?=a)|b/dgv]);

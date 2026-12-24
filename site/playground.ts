@@ -234,7 +234,7 @@ end
   },
   {
     id: "markdown",
-    label: "Markdown (Embed Go + TS)",
+    label: "Markdown (custom Go and TS fences)",
     entry: "Packages/Markdown/Markdown.sublime-syntax",
     files: {
       "Packages/Markdown/Markdown.sublime-syntax": MARKDOWN_SYNTAX,
@@ -332,7 +332,7 @@ export function mountPlayground(
           <div class="pg-pane-header">
             <div class="pg-tabs" id="pg-left-tabs">
               <button type="button" data-tab="syntax" class="active">.sublime-syntax</button>
-              <button type="button" data-tab="prefs">.tmPreferences</button>
+              <button type="button" data-tab="prefs">.tmPreferences (reference)</button>
             </div>
           </div>
           <div class="pg-editor-host" id="pg-syntax-host"></div>
@@ -342,7 +342,7 @@ export function mountPlayground(
 
         <section class="pg-pane">
           <div class="pg-pane-header">
-            <span>Preview</span>
+            <span>Syntax Preview</span>
           </div>
           <div class="pg-editor-host" id="pg-code-host"></div>
         </section>

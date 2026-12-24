@@ -203,6 +203,24 @@ describe("Symbol Indexer & tmPreferences", () => {
     });
   });
 
+  it("preserves selector specificity when more than 32 rules share mask bits", () => {
+    const hl = createHighlighter(compileSyntax({
+      entry: "Go.sublime-syntax",
+      files: { "Go.sublime-syntax": GO_MINI_SYNTAX },
+    }));
+    const rules = Array.from({ length: 33 }, () => ({
+      selector: parseSelector("entity.name.type"),
+      kind: "type",
+    }));
+    rules[31] = { selector: parseSelector("entity.name.function"), kind: "generic" };
+    rules[32] = {
+      selector: parseSelector("source.go & (entity.name.function | entity.name.type) - comment"),
+      kind: "definition",
+    };
+    const entries = createSymbolIndex().indexFile("a.go", "func First() {}", hl, rules);
+    expect(entries.map((e) => [e.name, e.kind])).toEqual([["First", "definition"]]);
+  });
+
   it("benchmarks streaming indexing throughput on 5,000 lines of Go code", () => {
     const ir = compileSyntax({
       entry: "Packages/Go/Go.sublime-syntax",

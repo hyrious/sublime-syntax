@@ -21,7 +21,7 @@ import type {
 export type EngineFeature = "highlight" | "index";
 
 export interface EmitEngineOptions {
-  // Output format: "esm" (default, uses native RegExp literals & packed tuples) or "json".
+  // Output format: "esm" (default, uses packed tuples) or "json".
   readonly format?: "esm" | "json";
   // Core runtime package specifier imported by generated ESM (default: "@hyrious/sublime-syntax/core").
   readonly runtimeImport?: string;
@@ -29,6 +29,8 @@ export interface EmitEngineOptions {
   readonly features?: readonly EngineFeature[];
   // Emit a companion TypeScript declaration string (`dts`) alongside ESM output.
   readonly emitDts?: boolean;
+  // Map optional ESM context entry points to the language IDs that enable them.
+  readonly optionalContexts?: Readonly<Record<number, string>>;
   // Pretty-print output (default: false — compact single-line payloads).
   readonly pretty?: boolean;
 }
@@ -73,14 +75,6 @@ function packAction(action: CompiledAction | undefined): PackedAction | 0 {
   }
 }
 
-function trimTrailingZeros(arr: unknown[]): unknown[] {
-  let end = arr.length;
-  while (end > 0 && (arr[end - 1] === undefined || arr[end - 1] === 0)) {
-    end--;
-  }
-  return arr.slice(0, end);
-}
-
 function packPattern(pat: CompiledPattern): PackedPattern {
   if (pat.kind == "include") {
     return pat.applyPrototype ? [0, pat.target, 1] : [0, pat.target];
@@ -93,15 +87,42 @@ function packPattern(pat: CompiledPattern): PackedPattern {
     packAction(pat.action),
     pat.withPrototype,
   ];
-  return trimTrailingZeros(arr) as unknown as PackedPattern;
+  // Regex and prototype ids can be zero. Only the intervening fields use zero as a sentinel.
+  if (pat.withPrototype == null) {
+    arr.pop();
+    while (arr.length > 2 && arr[arr.length - 1] === 0) arr.pop();
+  }
+  return arr as unknown as PackedPattern;
 }
 
-function packContext(ctx: CompiledContext): PackedContext {
+// Pattern ids are allocated in order of first use across all contexts.
+// Odd negative codes introduce new ids. Even negative codes copy an existing run.
+function packIds(ids: number[], next: number): number[] {
+  const out: number[] = [];
+  for (let i = 0; i < ids.length;) {
+    const start = ids[i];
+    let count = 1;
+    while (ids[i + count] == start + count) count++;
+    if (start == next) {
+      out.push(1 - count * 2);
+    } else if (count >= 3) {
+      out.push(-count * 2, start);
+    } else {
+      count = 1;
+      out.push(start);
+    }
+    next = Math.max(next, start + count);
+    i += count;
+  }
+  return out;
+}
+
+function packContext(ctx: CompiledContext, ids: number[]): PackedContext {
   const flags = ctx.metaIncludePrototype ? 1 : 0;
   const arr: unknown[] = [
     ctx.syntaxId,
     flags,
-    ctx.patterns.map(packPattern),
+    ids,
     ctx.metaScope.length > 0 ? ctx.metaScope : 0,
     ctx.metaContentScope.length > 0 ? ctx.metaContentScope : 0,
     ctx.clearScopes ?? 0,
@@ -152,15 +173,42 @@ function serializeRegexLiteral(source: string, flags: string): string {
   return literal.replace(/\u2028/g, "\\u2028").replace(/\u2029/g, "\\u2029");
 }
 
-function emitRegexEntry(r: CompiledRegex): string {
-  const literal = serializeRegexLiteral(r.source, r.flags);
-  if (r.kind == "emulated" && r.options != null) {
-    const optsJson = JSON.stringify(r.options);
-    return r.anchoredAtLineStart
-      ? `[${literal},${optsJson},true]`
-      : `[${literal},${optsJson}]`;
+// Share repeated Unicode classes as JS string constants. A fragment is only
+// a substring, so nested or escaped brackets need no special parsing.
+const FRAGMENT = /\[[^\]\n]{8,}\]|\\p\{\w+\}/g;
+
+function regexDictionary(regexes: readonly CompiledRegex[]): Map<string, string> {
+  const counts = new Map<string, number>();
+  for (const re of regexes) {
+    for (const part of re.source.match(FRAGMENT) ?? []) {
+      counts.set(part, (counts.get(part) ?? 0) + 1);
+    }
   }
-  return literal;
+  const dictionary = new Map<string, string>();
+  for (const [part, count] of counts) {
+    if (count > 2 && (count - 1) * (part.length - 5) > 100) {
+      dictionary.set(part, `r${dictionary.size}`);
+    }
+  }
+  return dictionary;
+}
+
+function emitRegexEntry(r: CompiledRegex, dictionary: Map<string, string>): string {
+  const chunks: string[] = [];
+  let pos = 0;
+  for (const match of r.source.matchAll(FRAGMENT)) {
+    const name = dictionary.get(match[0]);
+    if (!name) continue;
+    if (pos < match.index) chunks.push(JSON.stringify(r.source.slice(pos, match.index)));
+    chunks.push(name);
+    pos = match.index + match[0].length;
+  }
+  if (pos < r.source.length || !chunks.length) chunks.push(JSON.stringify(r.source.slice(pos)));
+  const source = chunks.length == 1 ? chunks[0] : `[${chunks.join(",")}].join("")`;
+  const tuple = [source, JSON.stringify(r.flags)];
+  if (r.options || r.anchoredAtLineStart) tuple.push(JSON.stringify(r.options ?? null));
+  if (r.anchoredAtLineStart) tuple.push("1");
+  return `[${tuple.join(",")}]`;
 }
 
 function emitSymbolRule(rule: CompiledSymbolRule): string {
@@ -206,12 +254,13 @@ function generateDts(runtimeImport: string, includeIndex: boolean): string {
     `  Token,`,
     `} from ${JSON.stringify(runtimeImport)};`,
     ``,
+    `export { editDocument, type LineEdit } from ${JSON.stringify(runtimeImport)};`,
     `export declare const data: PackedEngineData;`,
     `export declare const engine: SyntaxEngine;`,
     `export declare const languages: readonly CompiledLanguage[];`,
     `export declare function resolveLanguage(query: string | LanguageQuery): CompiledLanguage | undefined;`,
     `export declare function getHighlighter(query: string | LanguageQuery): Highlighter | undefined;`,
-    `export declare function highlightDocument(lang: string | LanguageQuery, input: string | readonly string[]): DocumentHighlightResult;`,
+    `export declare function highlightDocument(lang: string | LanguageQuery, input: string | readonly string[], previous?: DocumentHighlightResult): DocumentHighlightResult;`,
     `export declare function tokenizeDocument(lang: string | LanguageQuery, input: string | readonly string[]): Token[][];`,
     `export declare function codeToHtml(code: string, options: CodeToHtmlOptions): string;`,
     `export declare function codeToAnsi(code: string, options: HighlightOptions): string;`,
@@ -251,23 +300,44 @@ export function emitEngineModule(
   }
 
   const runtimeImport = options.runtimeImport ?? "@hyrious/sublime-syntax/core";
-  const packedContexts = engine.contexts.map(packContext);
+  const patterns: PackedPattern[] = [];
+  const ids = new Map<string, number>();
+  function patternId(pattern: CompiledPattern): number {
+    const packed = packPattern(pattern);
+    const key = JSON.stringify(packed);
+    let id = ids.get(key);
+    if (id == null) {
+      id = patterns.length;
+      patterns.push(packed);
+      ids.set(key, id);
+    }
+    return id;
+  }
+  const packedContexts = engine.contexts.map((ctx) => {
+    const next = patterns.length;
+    return packContext(ctx, packIds(ctx.patterns.map(patternId), next));
+  });
   const packedLanguages = engine.languages.map(packLanguage);
-  const regexLiterals = engine.regexes.map(emitRegexEntry);
+  const dictionary = regexDictionary(engine.regexes);
+  const regexLiterals = engine.regexes.map((r) => emitRegexEntry(r, dictionary));
 
   const nl = pretty ? "\n" : "";
   const sp = pretty ? "  " : "";
 
   const fields: string[] = [
-    `v:2`,
+    `v:3`,
     `s:${JSON.stringify(engine.scopes)}`,
     `r:[${regexLiterals.join(",")}]`,
     `p:${JSON.stringify(engine.prototypes)}`,
     `sr:${JSON.stringify(engine.syntaxRootScopes)}`,
+    `m:${JSON.stringify(patterns)}`,
     `c:${JSON.stringify(packedContexts)}`,
     `l:${JSON.stringify(packedLanguages)}`,
   ];
 
+  if (options.optionalContexts) {
+    fields.push(`optional:${JSON.stringify(options.optionalContexts)}`);
+  }
   if (engine.syntaxVersions != null) {
     fields.push(`sv:${JSON.stringify(engine.syntaxVersions)}`);
   }
@@ -282,6 +352,7 @@ export function emitEngineModule(
 
   const coreImports = [
     `createEngine`,
+    `editDocument`,
     ...(includeIndex
       ? [`createProjectIndexFor`, `extractSymbolsFromCodeFor`, `indexFilesFor`]
       : []),
@@ -293,7 +364,9 @@ export function emitEngineModule(
   const lines = [
     `// Generated by @hyrious/sublime-syntax compiler`,
     `import { ${coreImports.join(", ")} } from ${JSON.stringify(runtimeImport)};`,
+    `export { editDocument };`,
     ``,
+    ...Array.from(dictionary, ([part, name]) => `const ${name} = ${JSON.stringify(part)};`),
     `export const data = ${dataExpr};`,
     ``,
     `export const engine = createEngine(data);`,

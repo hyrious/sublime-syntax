@@ -27,10 +27,11 @@ export {
 } from "./runtime/bundle.ts";
 export {
   applyScopeEvents,
+  editDocument,
+  type LineEdit,
   buildSharedRuntimeResources,
   createHighlighter,
   RuntimeHighlighter,
-  type BranchPoint,
   type ContextFrame,
   type DocumentHighlightResult,
   type EmbedEscape,
@@ -39,8 +40,6 @@ export {
   type LineHighlightEntry,
   type ParserState,
   type PositionInspection,
-  type ResumeContext,
-  type RewindRequest,
   type SharedRuntimeResources,
   type Token,
   type TokenizeLineResult,

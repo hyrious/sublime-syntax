@@ -31,7 +31,7 @@ const AOT_PACKAGES: readonly {
   { id: "Go", label: "Go", description: "Go syntax & symbols" },
   { id: "Python", label: "Python", description: "Python 3 syntax & symbols" },
   { id: "Ruby", label: "Ruby", description: "Ruby syntax, heredocs & symbols" },
-  { id: "ShellScript", label: "ShellScript", description: "Bash / shell syntax" },
+  { id: "ShellScript", label: "ShellScript", description: "Bash and Zsh" },
   {
     id: "HTML",
     label: "HTML",
@@ -39,10 +39,10 @@ const AOT_PACKAGES: readonly {
   },
   { id: "CSS", label: "CSS", description: "CSS3 selectors & rules" },
   { id: "JSON", label: "JSON", description: "JSON & JSON with comments" },
-  { id: "XML", label: "XML", description: "XML & Plist documents" },
+  { id: "XML", label: "XML", description: "XML and DTD" },
   { id: "TOML", label: "TOML", description: "TOML configuration" },
-  { id: "SQL", label: "SQL", description: "SQL, MySQL, PostgreSQL, T-SQL" },
-  { id: "C++", label: "C", description: "C syntax & symbols" },
+  { id: "SQL", label: "SQL", description: "SQL, MySQL, PostgreSQL, T-SQL, CQL" },
+  { id: "C++", label: "C / C++", description: "C and C++ syntax & symbols" },
   {
     id: "Regular Expressions",
     label: "Regular Expressions",

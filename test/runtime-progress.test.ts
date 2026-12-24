@@ -50,7 +50,7 @@ describe("parser progress and search contracts", () => {
     expect(tokens[0].scopes.map((id) => hl.ir.scopes[id])).toEqual(["source.test", "found"]);
   });
 
-  it.each(["a", "(?=a)"])("remembers exhausted sibling branches across lines (%s)", (match) => {
+  it.each(["a", "(?=a)"])("remembers exhausted sibling branches on one line (%s)", (match) => {
     const hl = highlighter({
       main: [
         { match, branch_point: "A", branch: ["one"] },
@@ -60,11 +60,11 @@ describe("parser progress and search contracts", () => {
       one: [{ meta_scope: "rejected.one" }, { match: "b", fail: "A" }],
       two: [{ meta_scope: "rejected.two" }, { match: "b", fail: "B" }],
     });
-    const lines = ["a\n", "b\n", "a\n", "b\n"];
+    const lines = ["ab\n", "ab\n"];
     const result = hl.tokenizeDocument(lines);
-    for (const i of [0, 2]) {
+    for (const i of [0, 1]) {
       expect(result[i][0].scopes.map((id) => hl.ir.scopes[id])).toEqual(["source.test", "fallback"]);
-      expect(result[i + 1][0].scopes.map((id) => hl.ir.scopes[id])).toEqual(["source.test"]);
+      expect(result[i][1].scopes.map((id) => hl.ir.scopes[id])).toEqual(["source.test"]);
     }
   });
 
@@ -76,29 +76,23 @@ describe("parser progress and search contracts", () => {
       shared: [{ match: "(?=b)", branch_point: "inner", branch: ["reject"] }],
       reject: [{ match: "b", fail: "inner" }],
     });
-    const { lineResults } = hl.highlightDocument(["ab"]);
-    const end = lineResults[0].endState;
-    // The inner branch fails once under each outer alternative, plus one outer rewind.
-    expect(end.branchRewinds.get(0)).toBe(3);
-    expect(end.branchPoints).toHaveLength(0);
     expect(hl.tokenizeDocument(["ab"])[0].at(-1)!.scopes.map((id) => hl.ir.scopes[id])).toContain("found");
   });
 
-  it("preserves the rewind budget across replay and keeps input states independent", () => {
+  it("commits prior lines and retries a failing token in the parent", () => {
     const hl = highlighter({
-      main: [{ match: "a", branch_point: "choice", branch: Array(300).fill("reject") }],
-      reject: [{ match: "b", fail: "choice" }],
+      main: [
+        { match: "a", branch_point: "choice", branch: ["reject"] },
+        { match: "b", scope: "found" },
+      ],
+      reject: [{ meta_scope: "first" }, { match: "b", fail: "choice" }],
     });
-    const initial = hl.createState();
-    const first = hl.highlightLine("a\n", initial).endState;
-    const failed = hl.highlightLine("b\n", first);
-    expect(failed.rewind!.state.branchRewinds.get(0)).toBe(1);
-    expect(first.branchRewinds.size).toBe(0);
-    expect(initial.branchPoints).toHaveLength(0);
-
-    const { lineResults } = hl.highlightDocument(["a\n", "b\n"]);
-    const end = lineResults[1].endState;
-    expect(end.branchRewinds.get(0)).toBeGreaterThan(0);
-    expect(end.branchPoints).toHaveLength(0);
+    const first = hl.highlightDocument(["a\n"]);
+    const next = hl.highlightDocument(["a\n", "b\n"], first);
+    expect(next.lineResults[0]).toBe(first.lineResults[0]);
+    expect(first.lineResults[0].endState.contextStack).toHaveLength(2);
+    expect(next.lineResults[1].endState.contextStack).toHaveLength(1);
+    const tokens = hl.tokenizeDocument(next.lines);
+    expect(tokens[1][0].scopes.map((id) => hl.ir.scopes[id])).toContain("found");
   });
 });

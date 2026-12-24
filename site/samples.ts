@@ -179,6 +179,27 @@ class QueryRunner
 end`,
   },
   {
+    id: "md",
+    lang: "markdown",
+    label: "Markdown",
+    filename: "guide.md",
+    code: `# Reports
+
+## List active reports
+
+\`\`\`sql
+SELECT id, name FROM reports WHERE active = TRUE;
+\`\`\`
+
+## Render a title
+
+\`\`\`ts
+function title(report: { name: string }) {
+  return report.name.trim();
+}
+\`\`\``,
+  },
+  {
     id: "html",
     lang: "html",
     label: "HTML + CSS + JS",

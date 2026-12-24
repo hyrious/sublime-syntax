@@ -7,12 +7,16 @@ import {
   type EngineFeature,
 } from "../src/compiler/codegen.ts";
 import { compileEngine } from "../src/compiler/linker.ts";
+import { selectLanguages } from "../src/compiler/subset.ts";
+import { data } from "../src/prebuilt/engine.js";
 
 const HELP = `Usage:
+  sublime-syntax bundle <languages...> -o <output> [options]
   sublime-syntax compile <inputs...> -o <output> [options]
 
 Inputs:
-  One or more .sublime-syntax files, .tmPreferences files, or directories
+  bundle selects built-in languages by id, name or extension (e.g. ts go json).
+  compile reads one or more .sublime-syntax files, .tmPreferences files, or directories
   (directories are scanned recursively for .sublime-syntax and .tmPreferences).
 
 Options:
@@ -21,15 +25,17 @@ Options:
   --runtime <specifier>    Core runtime import specifier for ESM (default: @hyrious/sublime-syntax/core)
   --features <list>        Comma-separated features: highlight,index (default: highlight,index)
   --dts                    Also emit a .d.ts declaration file alongside ESM output
+  --pretty                 Pretty-print generated output
+  -h, --help               Show this help message
+
+Compilation from source only:
   --entry <path>           Explicit entry syntax path (repeatable; defaults to all non-hidden syntaxes)
   --include-hidden         Include hidden syntaxes as entries when --entry is omitted
   --allow-v1               Accept version: 1 syntaxes with v2 semantics
   --flatten <mode>         Include flattening mode: smart | all | none (default: smart)
   --no-optimize            Disable compile-time optimization pass
   --strip-names            Strip context debug names to reduce output size
-  --pretty                 Pretty-print generated output
   --target <es>            Regex transpilation target: ES2025 | ES2024 | ES2018 (default: ES2024)
-  -h, --help               Show this help message
 `;
 
 function collectFiles(
@@ -85,7 +91,8 @@ function collectFiles(
 }
 
 export function runCli(argv: readonly string[]): void {
-  const args = argv[0] == "compile" ? argv.slice(1) : argv;
+  const bundle = argv[0] == "bundle";
+  const args = bundle || argv[0] == "compile" ? argv.slice(1) : argv;
   const parsed = parseArgs({
     args: [...args],
     allowPositionals: true,
@@ -120,14 +127,6 @@ export function runCli(argv: readonly string[]): void {
     throw new Error("Missing required option: -o, --out <file>");
   }
 
-  const syntaxFiles: Record<string, string> = {};
-  const prefFiles: Record<string, string> = {};
-  collectFiles(parsed.positionals, syntaxFiles, prefFiles);
-
-  if (Object.keys(syntaxFiles).length == 0) {
-    throw new Error("No .sublime-syntax files found in the specified inputs");
-  }
-
   const inferredFormat = extname(outPath).toLowerCase() == ".json" ? "json" : "esm";
   const format = (parsed.values.format ?? inferredFormat) as "esm" | "json";
   if (format != "esm" && format != "json") {
@@ -140,28 +139,45 @@ export function runCli(argv: readonly string[]): void {
       : ["highlight", "index"]
   ) as EngineFeature[];
 
-  const flattenMode = (parsed.values.flatten ?? "smart") as "smart" | "all" | "none";
-  if (flattenMode != "smart" && flattenMode != "all" && flattenMode != "none") {
-    throw new Error(`Invalid --flatten "${flattenMode}" (expected "smart", "all", or "none")`);
-  }
-
-  const target = (parsed.values.target ?? "ES2024") as "ES2025" | "ES2024" | "ES2018";
-
   const t0 = performance.now();
-  const engine = compileEngine({
-    files: syntaxFiles,
-    entries: parsed.values.entry,
-    includeHidden: parsed.values["include-hidden"],
-    preferences: Object.keys(prefFiles).length > 0 ? prefFiles : undefined,
-    allowVersion1AsV2: parsed.values["allow-v1"],
-    target,
-    optimize: parsed.values["no-optimize"]
-      ? false
-      : {
-          flattenIncludes: flattenMode,
-          stripNames: parsed.values["strip-names"],
-        },
-  });
+  let engine;
+  if (bundle) {
+    if (parsed.values.entry || parsed.values["include-hidden"] || parsed.values["allow-v1"] ||
+        parsed.values.flatten || parsed.values["no-optimize"] || parsed.values["strip-names"] || parsed.values.target) {
+      throw new Error("Source compilation options cannot be used with bundle");
+    }
+    engine = selectLanguages(data, parsed.positionals);
+  } else {
+    const syntaxFiles: Record<string, string> = {};
+    const prefFiles: Record<string, string> = {};
+    collectFiles(parsed.positionals, syntaxFiles, prefFiles);
+
+    if (Object.keys(syntaxFiles).length == 0) {
+      throw new Error("No .sublime-syntax files found in the specified inputs");
+    }
+
+    const flattenMode = (parsed.values.flatten ?? "smart") as "smart" | "all" | "none";
+    if (flattenMode != "smart" && flattenMode != "all" && flattenMode != "none") {
+      throw new Error(`Invalid --flatten "${flattenMode}" (expected "smart", "all", or "none")`);
+    }
+
+    const target = (parsed.values.target ?? "ES2024") as "ES2025" | "ES2024" | "ES2018";
+
+    engine = compileEngine({
+      files: syntaxFiles,
+      entries: parsed.values.entry,
+      includeHidden: parsed.values["include-hidden"],
+      preferences: Object.keys(prefFiles).length > 0 ? prefFiles : undefined,
+      allowVersion1AsV2: parsed.values["allow-v1"],
+      target,
+      optimize: parsed.values["no-optimize"]
+        ? false
+        : {
+            flattenIncludes: flattenMode,
+            stripNames: parsed.values["strip-names"],
+          },
+    });
+  }
 
   const emitted = emitEngineModule(engine, {
     format,
@@ -190,12 +206,7 @@ export function runCli(argv: readonly string[]): void {
   );
 }
 
-// Run when invoked directly as a CLI script.
-const isDirectRun =
-  process.argv[1] != null &&
-  (process.argv[1].endsWith("cli.ts") || process.argv[1].endsWith("cli.js"));
-
-if (isDirectRun) {
+if (import.meta.main) {
   try {
     runCli(process.argv.slice(2));
   } catch (err) {
